@@ -1,0 +1,65 @@
+name: Ndërto Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Instalo paketat
+        run: npm install
+
+      - name: Krijo projektin Android
+        run: npx cap add android
+
+      - name: Lejet dhe tekstet
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />#' $M
+          grep -q ACCESS_FINE_LOCATION $M
+          S=android/app/src/main/res/values/strings.xml
+          sed -i 's#</resources>#    <string name="capacitor_background_geolocation_notification_channel_name">Paralajmërimet e radarit</string>\n</resources>#' $S
+          cat $M
+
+      - name: Ikona
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#07070a' --splashBackgroundColor '#07070a' || echo "ikona u anashkalua"
+
+      - name: Sinkronizo
+        run: npx cap sync android
+
+      - name: Ndërto APK
+        run: |
+          mkdir -p ~/.android
+          cp resources/debug.keystore ~/.android/debug.keystore
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../speed-eye.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speed-eye-apk
+          path: speed-eye.apk
+
+      - name: Publiko për shkarkim
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android -y --cleanup-tag || true
+          gh release create android speed-eye.apk --title "Speed Eye Android" --notes "Shkarko speed-eye.apk dhe instaloje në telefon."
