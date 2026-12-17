@@ -13,6 +13,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Merr skedarët e rinj
+        run: |
+          if [ -d speed-eye-app-v2 ]; then
+            cp -r speed-eye-app-v2/native-android .
+            cp -r speed-eye-app-v2/resources/. resources/
+            cp speed-eye-app-v2/capacitor.config.json .
+          fi
+          ls native-android/java
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -31,11 +40,23 @@ jobs:
       - name: Lejet dhe tekstet
         run: |
           M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />#' $M
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />#' $M
           grep -q ACCESS_FINE_LOCATION $M
           S=android/app/src/main/res/values/strings.xml
           sed -i 's#</resources>#    <string name="capacitor_background_geolocation_notification_channel_name">Paralajmërimet e radarit</string>\n</resources>#' $S
           cat $M
+
+      - name: Kodi i veçantë Android (Bluetooth i makinës)
+        run: |
+          if [ -d native-android ]; then
+            cp native-android/java/*.java android/app/src/main/java/com/speedeye/app/
+            mkdir -p android/app/src/main/res/drawable
+            cp native-android/res/drawable/*.xml android/app/src/main/res/drawable/
+            M=android/app/src/main/AndroidManifest.xml
+            sed -i 's#</application>#    <receiver android:name=".BtCarReceiver" android:exported="true">\n            <intent-filter>\n                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />\n            </intent-filter>\n        </receiver>\n    </application>#' $M
+            sed -i 's/versionCode 1$/versionCode 2/; s/versionName "1.0"/versionName "1.1"/' android/app/build.gradle
+            grep -q BtCarReceiver $M
+          fi
 
       - name: Ikona
         run: npx capacitor-assets generate --android --iconBackgroundColor '#07070a' --splashBackgroundColor '#07070a' || echo "ikona u anashkalua"
