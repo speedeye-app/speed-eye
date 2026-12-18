@@ -1,0 +1,95 @@
+name: Build iPhone app (TestFlight)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    runs-on: macos-15
+    env:
+      TEAM_ID: XA2N5XMGHS
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Newest files
+        run: |
+          if [ -d speed-eye-app-v2 ]; then
+            cp -r speed-eye-app-v2/resources/. resources/
+            cp speed-eye-app-v2/capacitor.config.json .
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install packages
+        run: npm install
+
+      - name: Create the iOS project
+        run: npx cap add ios
+
+      - name: Icons and splash
+        run: npx capacitor-assets generate --ios --iconBackgroundColor '#07070a' --splashBackgroundColor '#07070a' || echo "icons skipped"
+
+      - name: Sync
+        run: npx cap sync ios
+
+      - name: Permissions text (Info.plist)
+        run: |
+          P=ios/App/App/Info.plist
+          B=/usr/libexec/PlistBuddy
+          $B -c "Delete :CFBundleDisplayName" $P || true
+          $B -c "Add :CFBundleDisplayName string Speed Eye" $P
+          $B -c "Add :NSLocationWhenInUseUsageDescription string Speed Eye uses your location to warn you about speed cameras, police checks and accidents on the road ahead." $P
+          $B -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string Allow Always so Speed Eye can keep warning you about speed cameras while the screen is off or you use another app, such as music or maps." $P
+          $B -c "Add :NSLocationAlwaysUsageDescription string Allow Always so Speed Eye can keep warning you about speed cameras while the screen is off." $P
+          $B -c "Add :UIBackgroundModes array" $P || true
+          $B -c "Add :UIBackgroundModes:0 string location" $P
+          $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+          $B -c "Add :UIRequiresFullScreen bool true" $P || true
+          plutil -lint $P
+          cat $P
+
+      - name: Apple key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          grep -q "BEGIN PRIVATE KEY" ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 || (echo "ASC_KEY_P8 secret is not the .p8 key text" && exit 1)
+
+      - name: Build (archive)
+        run: |
+          cd ios/App
+          if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+          xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/App.xcarchive archive \
+            DEVELOPMENT_TEAM=$TEAM_ID CODE_SIGN_STYLE=Automatic \
+            PRODUCT_BUNDLE_IDENTIFIER=com.speedeye.app \
+            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            TARGETED_DEVICE_FAMILY=1 \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+
+      - name: Upload to App Store Connect (TestFlight)
+        run: |
+          cat > $RUNNER_TEMP/export.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+          echo "Uploaded. It shows in App Store Connect > TestFlight in 10-30 minutes."
