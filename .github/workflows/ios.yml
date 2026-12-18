@@ -2,10 +2,21 @@ name: Build iPhone app (TestFlight)
 
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Which Mac to use (if one keeps waiting, pick another)
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-14
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac || 'macos-15-intel' }}
+    timeout-minutes: 90
     env:
       TEAM_ID: XA2N5XMGHS
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -19,6 +30,13 @@ jobs:
             cp -r speed-eye-app-v2/resources/. resources/
             cp speed-eye-app-v2/capacitor.config.json .
           fi
+
+      - name: Newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE "beta|release_candidate|_rc" | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
 
       - uses: actions/setup-node@v4
         with:
@@ -48,6 +66,7 @@ jobs:
           $B -c "Add :UIBackgroundModes array" $P || true
           $B -c "Add :UIBackgroundModes:0 string location" $P
           $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+          $B -c "Add :NSMotionUsageDescription string Speed Eye uses the compass to turn the map in the direction you are facing." $P
           $B -c "Add :UIRequiresFullScreen bool true" $P || true
           plutil -lint $P
           cat $P
