@@ -37,6 +37,8 @@ jobs:
           X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE "beta|release_candidate|_rc" | sort -V | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
           xcodebuild -version
+          xcodebuild -downloadPlatform iOS || echo "iOS platform download skipped"
+          xcodebuild -showsdks
 
       - uses: actions/setup-node@v4
         with:
@@ -81,6 +83,7 @@ jobs:
 
       - name: Build (archive)
         run: |
+          set -o pipefail
           cd ios/App
           if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
           xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
@@ -91,10 +94,11 @@ jobs:
             TARGETED_DEVICE_FAMILY=1 \
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
-            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/build.log
 
       - name: Upload to App Store Connect (TestFlight)
         run: |
+          set -o pipefail
           cat > $RUNNER_TEMP/export.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,5 +114,13 @@ jobs:
             -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
-            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
           echo "Uploaded. It shows in App Store Connect > TestFlight in 10-30 minutes."
+
+      - name: Show the error clearly
+        if: failure()
+        run: |
+          echo "## What went wrong" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -hE "error:|Error|failed|No profiles|not installed|requires a provisioning" $RUNNER_TEMP/*.log 2>/dev/null | grep -v "^note:" | sort -u | head -40 >> $GITHUB_STEP_SUMMARY || echo "no log" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
