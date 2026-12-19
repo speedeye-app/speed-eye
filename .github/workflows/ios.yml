@@ -47,6 +47,9 @@ jobs:
       - name: Install packages
         run: npm install
 
+      - name: Share and save plugins (for drive videos)
+        run: npm install @capacitor/share @capacitor/filesystem || echo "share plugins could not be installed"
+
       - name: Create the iOS project
         run: npx cap add ios
 
@@ -67,11 +70,33 @@ jobs:
           $B -c "Add :NSLocationAlwaysUsageDescription string Allow Always so Speed Eye can keep warning you about speed cameras while the screen is off." $P
           $B -c "Add :UIBackgroundModes array" $P || true
           $B -c "Add :UIBackgroundModes:0 string location" $P
+          $B -c "Add :UIBackgroundModes:1 string audio" $P
           $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+          $B -c "Add :NSPhotoLibraryAddUsageDescription string Speed Eye saves your drive videos to Photos when you choose Save Video." $P
           $B -c "Add :NSMotionUsageDescription string Speed Eye uses the compass to turn the map in the direction you are facing." $P
           $B -c "Add :UIRequiresFullScreen bool true" $P || true
           plutil -lint $P
           cat $P
+
+      - name: Sound through the speaker and the car (silent switch, Bluetooth, CarPlay)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path('ios/App/App/AppDelegate.swift')
+          s = p.read_text()
+          if 'AVAudioSession' not in s:
+              s = s.replace('import UIKit', 'import UIKit\nimport AVFoundation', 1)
+              s, n = re.subn(r'(didFinishLaunchingWithOptions[^{]*\{)', r"""\1
+                  // Speed Eye: voice alerts play even with the silent switch on, mix with music
+                  // and go to Bluetooth / CarPlay speakers when the phone is connected to the car.
+                  do {
+                      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
+                      try AVAudioSession.sharedInstance().setActive(true)
+                  } catch { print("audio session", error) }""", s, count=1)
+              assert n == 1, 'didFinishLaunching not found'
+              p.write_text(s)
+          print(s)
+          PY
 
       - name: Apple key
         env:
