@@ -98,6 +98,284 @@ jobs:
           print(s)
           PY
 
+      - name: Live Activity (lock screen and Dynamic Island)
+        continue-on-error: true
+        run: |
+          set -e
+          cp -R ios $RUNNER_TEMP/ios-plain
+          mkdir -p ios/App/SpeedEyeWidget
+          cat > ios/App/App/SpeedEyeAttributes.swift <<'SEFILE'
+          import Foundation
+          #if canImport(ActivityKit)
+          import ActivityKit
+
+          @available(iOS 16.1, *)
+          struct SpeedEyeAttributes: ActivityAttributes {
+              public struct ContentState: Codable, Hashable {
+                  var title: String
+                  var distance: String
+                  var limit: Int
+                  var speed: Int
+                  var level: Int
+              }
+              var name: String
+          }
+          #endif
+          SEFILE
+          cat > ios/App/App/LiveActivityPlugin.swift <<'SEFILE'
+          import Foundation
+          import Capacitor
+          #if canImport(ActivityKit)
+          import ActivityKit
+          #endif
+
+          @objc(LiveActivityPlugin)
+          public class LiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
+              public let identifier = "LiveActivityPlugin"
+              public let jsName = "LiveActivity"
+              public let pluginMethods: [CAPPluginMethod] = [
+                  CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
+                  CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
+                  CAPPluginMethod(name: "end", returnType: CAPPluginReturnPromise),
+                  CAPPluginMethod(name: "available", returnType: CAPPluginReturnPromise)
+              ]
+
+              @objc func available(_ call: CAPPluginCall) {
+                  if #available(iOS 16.2, *) {
+                      call.resolve(["value": ActivityAuthorizationInfo().areActivitiesEnabled])
+                  } else {
+                      call.resolve(["value": false])
+                  }
+              }
+
+              @objc func start(_ call: CAPPluginCall) {
+                  if #available(iOS 16.2, *) {
+                      let st = SpeedEyeAttributes.ContentState(
+                          title: call.getString("title") ?? "Speed Eye is active",
+                          distance: call.getString("distance") ?? "",
+                          limit: call.getInt("limit") ?? 0,
+                          speed: call.getInt("speed") ?? 0,
+                          level: call.getInt("level") ?? 0)
+                      Task {
+                          for old in Activity<SpeedEyeAttributes>.activities {
+                              await old.end(nil, dismissalPolicy: .immediate)
+                          }
+                          do {
+                              _ = try Activity.request(attributes: SpeedEyeAttributes(name: "Speed Eye"),
+                                                       content: ActivityContent(state: st, staleDate: nil),
+                                                       pushType: nil)
+                              call.resolve(["ok": true])
+                          } catch {
+                              call.resolve(["ok": false, "error": error.localizedDescription])
+                          }
+                      }
+                  } else {
+                      call.resolve(["ok": false])
+                  }
+              }
+
+              @objc func update(_ call: CAPPluginCall) {
+                  if #available(iOS 16.2, *) {
+                      let st = SpeedEyeAttributes.ContentState(
+                          title: call.getString("title") ?? "Speed Eye is active",
+                          distance: call.getString("distance") ?? "",
+                          limit: call.getInt("limit") ?? 0,
+                          speed: call.getInt("speed") ?? 0,
+                          level: call.getInt("level") ?? 0)
+                      Task {
+                          for a in Activity<SpeedEyeAttributes>.activities {
+                              await a.update(ActivityContent(state: st, staleDate: nil))
+                          }
+                          call.resolve(["count": Activity<SpeedEyeAttributes>.activities.count])
+                      }
+                  } else {
+                      call.resolve()
+                  }
+              }
+
+              @objc func end(_ call: CAPPluginCall) {
+                  if #available(iOS 16.2, *) {
+                      Task {
+                          for a in Activity<SpeedEyeAttributes>.activities {
+                              await a.end(nil, dismissalPolicy: .immediate)
+                          }
+                          call.resolve()
+                      }
+                  } else {
+                      call.resolve()
+                  }
+              }
+          }
+          SEFILE
+          cat > ios/App/App/MainViewController.swift <<'SEFILE'
+          import UIKit
+          import Capacitor
+
+          class MainViewController: CAPBridgeViewController {
+              override open func capacitorDidLoad() {
+                  bridge?.registerPluginInstance(LiveActivityPlugin())
+              }
+          }
+          SEFILE
+          cat > ios/App/SpeedEyeWidget/SpeedEyeWidget.swift <<'SEFILE'
+          import ActivityKit
+          import WidgetKit
+          import SwiftUI
+
+          @main
+          struct SpeedEyeWidgets: WidgetBundle {
+              var body: some Widget {
+                  SpeedEyeLiveActivity()
+              }
+          }
+
+          func seColor(_ level: Int) -> Color {
+              if level >= 2 { return .red }
+              if level == 1 { return .orange }
+              return .green
+          }
+
+          struct SpeedBadge: View {
+              let speed: Int
+              var body: some View {
+                  VStack(spacing: 0) {
+                      Text("\(speed)").font(.title2).bold().foregroundColor(.white)
+                      Text("km/h").font(.caption2).foregroundColor(.gray)
+                  }
+              }
+          }
+
+          struct LimitBadge: View {
+              let limit: Int
+              var body: some View {
+                  ZStack {
+                      Circle().fill(Color.white)
+                      Circle().stroke(Color.red, lineWidth: 4)
+                      Text("\(limit)").font(.headline).bold().foregroundColor(.black)
+                  }
+                  .frame(width: 40, height: 40)
+                  .opacity(limit > 0 ? 1 : 0)
+              }
+          }
+
+          struct LockView: View {
+              let state: SpeedEyeAttributes.ContentState
+              var body: some View {
+                  HStack(spacing: 14) {
+                      SpeedBadge(speed: state.speed)
+                      VStack(alignment: .leading, spacing: 2) {
+                          Text("Speed Eye").font(.caption).foregroundColor(.gray)
+                          Text(state.title).font(.headline).foregroundColor(seColor(state.level)).lineLimit(1)
+                          Text(state.distance).font(.title3).bold().foregroundColor(.white)
+                      }
+                      Spacer()
+                      LimitBadge(limit: state.limit)
+                  }
+                  .padding(16)
+              }
+          }
+
+          struct SpeedEyeLiveActivity: Widget {
+              var body: some WidgetConfiguration {
+                  ActivityConfiguration(for: SpeedEyeAttributes.self) { context in
+                      LockView(state: context.state)
+                          .activityBackgroundTint(Color.black.opacity(0.85))
+                          .activitySystemActionForegroundColor(Color.white)
+                  } dynamicIsland: { context in
+                      DynamicIsland {
+                          DynamicIslandExpandedRegion(.leading) {
+                              SpeedBadge(speed: context.state.speed)
+                          }
+                          DynamicIslandExpandedRegion(.trailing) {
+                              LimitBadge(limit: context.state.limit)
+                          }
+                          DynamicIslandExpandedRegion(.bottom) {
+                              Text(context.state.title + "  " + context.state.distance)
+                                  .font(.headline)
+                                  .foregroundColor(seColor(context.state.level))
+                          }
+                      } compactLeading: {
+                          Image(systemName: "camera.fill").foregroundColor(seColor(context.state.level))
+                      } compactTrailing: {
+                          Text(context.state.distance.isEmpty ? "\(context.state.speed)" : context.state.distance)
+                              .font(.caption2)
+                              .foregroundColor(seColor(context.state.level))
+                      } minimal: {
+                          Image(systemName: "camera.fill").foregroundColor(seColor(context.state.level))
+                      }
+                  }
+              }
+          }
+          SEFILE
+          cat > ios/App/SpeedEyeWidget/Info.plist <<'SEFILE'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
+            <key>CFBundleDisplayName</key><string>Speed Eye</string>
+            <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+            <key>CFBundlePackageType</key><string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+            <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+            <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+            <key>NSExtension</key>
+            <dict>
+              <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+            </dict>
+          </dict>
+          </plist>
+          SEFILE
+          cat > $RUNNER_TEMP/add_widget.rb <<'SEFILE'
+          require 'xcodeproj'
+          proj = Xcodeproj::Project.open('ios/App/App.xcodeproj')
+          app = proj.targets.find { |t| t.name == 'App' } or abort('App target not found')
+          team = ENV['TEAM_ID']
+          app_group = proj.main_group.children.find { |g| g.respond_to?(:path) && g.path == 'App' } or abort('App group not found')
+
+          # files of the app: the plugin, the view controller that registers it, and the shared data
+          refs = %w[LiveActivityPlugin.swift MainViewController.swift SpeedEyeAttributes.swift].map { |f| app_group.new_reference(f) }
+          app.add_file_references(refs)
+          attr_ref = refs.last
+
+          # the Live Activity extension
+          w = proj.new_target(:app_extension, 'SpeedEyeWidget', :ios, '16.2', nil, :swift)
+          wg = proj.main_group.new_group('SpeedEyeWidget', 'SpeedEyeWidget')
+          w.add_file_references([wg.new_reference('SpeedEyeWidget.swift'), attr_ref])
+          wg.new_reference('Info.plist')
+          w.build_configurations.each do |c|
+            s = c.build_settings
+            s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.speedeye.app.widget'
+            s['INFOPLIST_FILE'] = 'SpeedEyeWidget/Info.plist'
+            s['PRODUCT_NAME'] = '$(TARGET_NAME)'
+            s['SWIFT_VERSION'] = '5.0'
+            s['IPHONEOS_DEPLOYMENT_TARGET'] = '16.2'
+            s['TARGETED_DEVICE_FAMILY'] = '1'
+            s['CODE_SIGN_STYLE'] = 'Automatic'
+            s['DEVELOPMENT_TEAM'] = team
+            s['SKIP_INSTALL'] = 'YES'
+            s['GENERATE_INFOPLIST_FILE'] = 'NO'
+            s['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
+            s['LD_RUNPATH_SEARCH_PATHS'] = ['$(inherited)', '@executable_path/Frameworks', '@executable_path/../../Frameworks']
+          end
+          app.add_dependency(w)
+          embed = app.new_copy_files_build_phase('Embed Foundation Extensions')
+          embed.symbol_dst_subfolder_spec = :plug_ins
+          bf = embed.add_file_reference(w.product_reference, true)
+          bf.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
+          proj.save
+          puts 'Live Activity target added'
+          SEFILE
+          sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="MainViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
+          grep -q MainViewController ios/App/App/Base.lproj/Main.storyboard
+          /usr/libexec/PlistBuddy -c "Add :NSSupportsLiveActivities bool true" ios/App/App/Info.plist || /usr/libexec/PlistBuddy -c "Set :NSSupportsLiveActivities true" ios/App/App/Info.plist
+          ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
+          ruby $RUNNER_TEMP/add_widget.rb
+          plutil -lint ios/App/SpeedEyeWidget/Info.plist
+          touch $RUNNER_TEMP/with-live-activity
+
       - name: Apple key
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -106,21 +384,7 @@ jobs:
           printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
           grep -q "BEGIN PRIVATE KEY" ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 || (echo "ASC_KEY_P8 secret is not the .p8 key text" && exit 1)
 
-      - name: Build (archive)
-        run: |
-          set -o pipefail
-          cd ios/App
-          if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
-          xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath $RUNNER_TEMP/App.xcarchive archive \
-            DEVELOPMENT_TEAM=$TEAM_ID \
-            PRODUCT_BUNDLE_IDENTIFIER=com.speedeye.app \
-            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            TARGETED_DEVICE_FAMILY=1 \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log
-          # The archive is built unsigned; Apple signs it in the cloud in the upload step (no certificate on this Mac).
-
-      - name: Upload to App Store Connect (TestFlight)
+      - name: Build and upload to App Store Connect (TestFlight)
         run: |
           set -o pipefail
           cat > $RUNNER_TEMP/export.plist <<EOF
@@ -134,11 +398,39 @@ jobs:
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           EOF
-          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
-            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
-            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
+          build_and_upload() {
+            ( cd ios/App
+              if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+              rm -rf $RUNNER_TEMP/App.xcarchive $RUNNER_TEMP/out
+              xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+                -archivePath $RUNNER_TEMP/App.xcarchive archive \
+                DEVELOPMENT_TEAM=$TEAM_ID \
+                MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+                TARGETED_DEVICE_FAMILY=1 \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log ) || return 1
+            # The archive is built unsigned; Apple signs it in the cloud during the upload.
+            xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+              -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+              -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log || return 1
+          }
+          if [ -f $RUNNER_TEMP/with-live-activity ] && build_and_upload; then
+            echo "## ✅ Built and uploaded WITH Live Activity" >> $GITHUB_STEP_SUMMARY
+          else
+            if [ -f $RUNNER_TEMP/with-live-activity ]; then
+              echo "## ⚠️ Live Activity part failed – the app was built without it" >> $GITHUB_STEP_SUMMARY
+              echo '```' >> $GITHUB_STEP_SUMMARY
+              grep -hE "error:|No profiles|requires a provisioning|failed" $RUNNER_TEMP/build.log $RUNNER_TEMP/upload.log 2>/dev/null | sort -u | head -30 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+              echo '```' >> $GITHUB_STEP_SUMMARY
+              mkdir -p $RUNNER_TEMP/la-logs && cp $RUNNER_TEMP/*.log $RUNNER_TEMP/la-logs/ 2>/dev/null || true
+            else
+              echo "## ⚠️ Live Activity could not be added – building without it" >> $GITHUB_STEP_SUMMARY
+            fi
+            if [ -d $RUNNER_TEMP/ios-plain ]; then rm -rf ios && cp -R $RUNNER_TEMP/ios-plain ios; fi
+            build_and_upload || exit 1
+            echo "## ✅ Built and uploaded (without Live Activity)" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "Uploaded. It shows in App Store Connect > TestFlight in 10-30 minutes."
 
       - name: Show the error clearly
