@@ -1,0 +1,26 @@
+/* Required Mapbox logo/attribution must remain readable, including drive view. */
+#map3d[data-provider="mapbox"] .mapboxgl-ctrl-bottom-left,
+#map3d[data-provider="mapbox"] .mapboxgl-ctrl-bottom-right{bottom:6px;z-index:2}
+#map3d .mapboxgl-ctrl-attrib{font-size:10px;max-width:calc(100vw - 105px)}
+#map3d .mapboxgl-ctrl-attrib a{pointer-events:auto}
+#map3d .mapboxgl-ctrl-group{background:#15171ee8;border:1px solid #ffffff35}
+#map3d .mapboxgl-ctrl-group button .mapboxgl-ctrl-icon{filter:invert(1)}
+#map3d .mapboxgl-popup-content{background:#181b22;color:#fff;border-radius:10px;padding:13px}
+#map3d .mapboxgl-popup-close-button{color:white}
+#map3d .mapboxgl-popup-anchor-bottom .mapboxgl-popup-tip{border-top-color:#181b22}
+body.drive-on #map3d .mapboxgl-ctrl-group{display:none}
+@media(max-width:820px){
+  #map3d[data-provider="mapbox"] .mapboxgl-ctrl-bottom-left,
+  #map3d[data-provider="mapbox"] .mapboxgl-ctrl-bottom-right{bottom:calc(env(safe-area-inset-bottom) + 1px)}
+  /* Logo remains at bottom, zoom buttons clear of speed and exit controls. */
+  #map3d .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl-group{margin-bottom:124px}
+  /* Reserve a small bottom row for the unmodified official logo and attribution. */
+  .map-wrap:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) .map-toolbar{bottom:calc(env(safe-area-inset-bottom) + 48px)}
+  .map-stage:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) #speed-bubble{bottom:calc(env(safe-area-inset-bottom) + 48px)!important}
+  .map-stage:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) #dm-speed{bottom:calc(env(safe-area-inset-bottom) + 41px)}
+  .map-stage:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) #dm-exit,
+  .map-stage:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) #dm-center{bottom:calc(env(safe-area-inset-bottom) + 47px)!important}
+  .map-stage:has(#map3d[data-provider="mapbox"]:not([hidden]):not(.rk-loading)) #dm-banner{bottom:calc(env(safe-area-inset-bottom) + 107px)}
+}
+@media(max-width:365px){
+}

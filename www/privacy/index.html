@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NooW · Privacy Policy</title>
+<meta name="theme-color" content="#07070a">
+<style>
+body{margin:0;background:#07070a;color:#e9e9ef;font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:26px;margin:0 0 4px;color:#fff}
+h2{font-size:19px;margin:30px 0 8px;color:#6cc4ff}
+h3{font-size:16px;margin:20px 0 6px;color:#fff}
+p,li{color:#d0d0da}
+a{color:#6cc4ff}
+.meta{color:#9a9aa8;font-size:14px}
+.lang{display:inline-block;margin:14px 0 6px;padding:6px 12px;border:1px solid #33333d;border-radius:10px;text-decoration:none}
+hr{border:0;border-top:1px solid #26262e;margin:44px 0}
+.box{background:#15151b;border:1px solid #26262e;border-radius:12px;padding:12px 16px}
+</style>
+</head>
+<body>
+<main>
+
+<h1>NooW · Privacy Policy</h1>
+<p class="meta">Last updated: 20 December 2026</p>
+
+<div class="box"><p><strong>In short:</strong> NooW has no accounts, never asks for your name or email and does not sell data. Your location is used on your phone for the map and alerts. Only reports you submit yourself, anonymous traffic signals, anonymous usage statistics and feedback you choose to send reach the server, without any link to your identity.</p></div>
+
+<h2>1. Who we are</h2>
+<p>NooW is a mobility app (road alerts, parking, navigation and local deals) developed by an individual developer. For any privacy question: <a href="mailto:gjikokaja@icloud.com">gjikokaja@icloud.com</a>.</p>
+
+<h2>2. Data we use</h2>
+<h3>Location (GPS)</h3>
+<p>Your location is used <strong>on your device</strong> to show the map, measure the distance to cameras and warn you. It is not stored on our server, except in the cases below.</p>
+<h3>Reports you submit</h3>
+<p>When you report a radar, accident or closure, we receive: the report position, your direction of travel, the road name and the report type. Reports are visible to all users and are deleted automatically after about 1 hour.</p>
+<h3>Automatic detection (hard braking and queues)</h3>
+<p>If "Automatic detection" is on, the app sends an anonymous signal when you brake hard or stop in a queue: position, direction and signal type. These signals are deleted after about 7 days. You can turn this off at any time in the app.</p>
+<h3>Parking and deals</h3>
+<p>When you search for nearby parking or offers, the approximate search area is sent to the parking-map provider or to our database to retrieve results. Parking searches only take place when you request them. Map results are cached on your device. When you voluntarily report parking availability, our database receives the selected public parking ID, the reported status, your random device ID and the server time; it does not store your GPS coordinates for these reports. Driver reports are displayed for up to 15 minutes and older report rows are pruned when new reports arrive. Operator data is shown only when recently updated. Watched parking locations are stored on your device, and the app queries their public status while running. Notifications are optional. Deals show published business offers; no account is required to browse.</p>
+<p>If you choose Report parking here, we store a rounded public parking location, the name you entered, reported price category, availability and time. Community availability expires after 15 minutes; community locations older than 30 days are eligible for cleanup when new reports arrive. If you submit a business offer, its business name, title, terms, price or discount, selected business coordinates, optional website, expiry and anonymous submitter ID are stored for owner review. Offers are not publicly visible unless approved. Do not enter private addresses or personal details in public-facing submissions.</p>
+<h3>Anonymous device ID</h3>
+<p>The app creates a random number (not your phone number, not your IMEI) that is stored only on your device and sent with reports and signals. It prevents the same phone from confirming a report twice and helps limit fake reports.</p>
+<h3>Anonymous usage statistics</h3>
+<p>When the app starts, and when the radar screen opens, it sends the anonymous device ID, the platform (Android, iPhone or web), the app version and your phone's time zone (for example "Europe/Berlin"). We use this only to count how many people use NooW and which versions are in use. No location, name, phone number or contacts are sent.</p>
+<h3>Feedback and error reports</h3>
+<p>If you send feedback from the app, we receive your message, the rating you chose and, only if you enter it, your email address so we can answer. If the app hits a technical error, it sends a short technical description of the error together with the app version, platform and browser type, so we can fix it. Error reports are deleted after 30 days.</p>
+<h3>Car Bluetooth and automatic drive mode</h3>
+<p>If enabled, NooW uses driving speed and the locally stored car Bluetooth selection or supported car-audio connection state to activate or finish a drive. The paired-device identifier and connection state stay on the phone. You can turn car automation, automatic stopping, screen-awake, lock-screen alerts and automatic video preparation off in Settings. NooW never uploads or posts your trip video automatically.</p>
+<h3>My drives and videos</h3>
+<p>To make your drive videos and your monthly "Wrapped", the route of each drive (simplified), its length and time are saved <strong>only on your phone</strong>. They are never uploaded to our server. To show the names of the start and end places, only those two points are sent to the Photon address service (komoot). The videos and pictures are made on your phone and are shared only if you tap "Share".</p>
+<h3>IP address</h3>
+<p>When you submit a report, your IP address is stored temporarily for abuse protection only (rate limiting) and deleted after 24 hours.</p>
+
+<h2>3. Background location</h2>
+<p>In the phone app, NooW can use your location while the screen is off or another app is open, <strong>only after you have started alerts yourself</strong>. During this time the notification "NooW is active" is always shown. When you stop alerts or close the app, location use stops.</p>
+
+<h2>4. Third-party services</h2>
+<p>To work, the app uses these services. They receive your IP address and the map area or search you request, under their own privacy policies:</p>
+<ul>
+<li><strong>Supabase</strong>: database for reports, signals, usage statistics, parking status, published deals and feedback.</li>
+<li><strong>Netlify</strong>: app hosting.</li>
+<li><strong>Esri ArcGIS</strong>: optional satellite maps.</li>
+<li><strong>Mapbox</strong>: primary street and 3D maps. Mapbox receives requests for the map area being displayed, plus IP address and SDK usage/diagnostic information according to its <a href="https://www.mapbox.com/legal/privacy">privacy policy</a>. GPS coordinates are used by NooW to center the map; the displayed map area can therefore reveal approximate location.</li>
+<li><strong>OpenFreeMap</strong>: vector street map tiles and style resources.</li>
+<li><strong>TomTom</strong>: live traffic colours on the map. The app loads traffic map tiles for the area you are looking at; your location, name or device ID are not sent to TomTom.</li>
+<li><strong>OpenStreetMap, Photon/Nominatim and OSRM</strong>: address search and routing.</li>
+<li><strong>Overpass by Private.coffee</strong>: parking location and mapped fee information when you search. Availability is supplied separately by recent reports or connected providers.</li>
+<li><strong>OpenStreetMap / speedcams.world</strong>: the list of fixed speed cameras, which is included in the app.</li>
+</ul>
+<p>NooW contains no advertising or advertising trackers and does not sell personal data. Third-party map and service providers process the requests required to provide their services, as described above.</p>
+
+<h2>5. Your rights</h2>
+<p>Because there are no accounts and the data is anonymous, we cannot identify you. You can still contact us at <a href="mailto:gjikokaja@icloud.com">gjikokaja@icloud.com</a> with any question or deletion request. You can delete the anonymous ID by clearing the app's data or uninstalling it.</p>
+
+<h2>6. Children</h2>
+<p>NooW is meant for drivers and is not directed at children under 16.</p>
+
+<h2>7. Road safety and the law</h2>
+<p>Do not handle your phone while driving. NooW is an aid only and does not guarantee that every camera is on the map. Always respect speed limits. In some countries (e.g. Germany, Switzerland, France) using radar warnings while driving is prohibited or restricted. You are responsible for following the law where you drive.</p>
+
+<h2>8. Changes</h2>
+<p>If this policy changes, the new version will be published on this page with a new date.</p>
+</main>
+</body>
+</html>
