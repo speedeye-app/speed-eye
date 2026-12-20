@@ -1,0 +1,37 @@
+/* Secondary services: small neutral buttons, accessible sheets, no extra map clutter. */
+#noow-nearby{box-sizing:border-box;position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,520px);max-width:100%;max-height:88vh;max-height:88dvh;border:1px solid #444750;border-bottom:0;border-radius:24px 24px 0 0;background:#15171c;color:#f5f6f8;padding:20px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -10px 45px #0009;overflow:auto;overscroll-behavior:contain;font:14px system-ui}
+#noow-nearby::backdrop{background:#0008;backdrop-filter:blur(2px)}
+#noow-nearby[hidden]{display:none}
+#noow-nearby .near-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+#noow-nearby h2{margin:0;font-size:22px;letter-spacing:-.5px}
+#noow-nearby .near-close{width:36px;height:36px;padding:0;border-radius:50%;font-size:19px;background:#252831;color:#fff;border:1px solid #ffffff26}
+#noow-nearby .near-tools,#noow-nearby .near-filters,#noow-nearby .near-actions{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}
+#noow-nearby button{min-height:39px;padding:8px 11px;background:#252b35;color:#f5f6f8;border:1px solid #ffffff24;border-radius:10px;font:650 13px system-ui;touch-action:manipulation}
+#noow-nearby button:disabled{opacity:.45;cursor:not-allowed}
+#noow-nearby .near-filters button[aria-pressed="true"]{background:#174c7d!important;border-color:#70bdff;color:#fff}
+#noow-nearby .near-primary{background:#1461ad!important;border-color:#5a9fe3;color:#fff}
+#noow-nearby .near-danger{background:#51262c;border-color:#a15660;color:#ffdbde}
+#noow-nearby .near-success{background:#163c32;border-color:#407e65;color:#c0ffe3}
+#noow-nearby .near-status{min-height:19px;margin:8px 0;color:#adb5c3;font-size:12px}
+#noow-nearby .near-list{display:grid;gap:8px;margin-top:8px}
+#noow-nearby .near-card{background:#1f2229;border:1px solid #ffffff16;border-radius:14px;padding:12px;display:grid;gap:8px}
+#noow-nearby .near-card header{display:flex;justify-content:space-between;align-items:start;gap:8px;margin:0!important;padding:0!important;position:static!important}
+#noow-nearby strong{font-size:15px;overflow-wrap:anywhere}
+#noow-nearby .near-sub{color:#adb5c3;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+#noow-nearby .near-actions{margin:0}
+#noow-nearby .near-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:11px;font-weight:750;padding:5px 7px;border-radius:99px;background:#343942;color:#d9dce2;max-width:100%}
+#noow-nearby .near-chip.available{background:#164c38;color:#a8f6ce}
+#noow-nearby .near-chip.full{background:#52232c;color:#ffd3d8}
+#noow-nearby .near-chip.conflict{background:#593b24;color:#ffe0ac}
+#noow-nearby .near-note{margin:12px 0 0;color:#a5acb7;font-size:11px;line-height:1.5}
+.noow-parking-marker,.noow-deal-marker{display:flex;align-items:center;justify-content:center;width:30px;height:30px;background:#4d5562;border:2px solid #e4e9f0;color:#fff;border-radius:9px;box-shadow:0 3px 8px #0009;font:900 17px system-ui;cursor:pointer;pointer-events:auto}
+.noow-parking-marker.available{background:#12764f}.noow-parking-marker.full{background:#a7283b}.noow-parking-marker.conflict{background:#955b22}.noow-deal-marker{background:#156553}
+#noow-near-alert{position:fixed;z-index:95000;top:calc(58px + env(safe-area-inset-top));left:12px;right:12px;max-width:480px;margin:0 auto;background:#22272e;box-shadow:0 8px 25px #0009;border:1px solid #75808d;border-radius:15px;padding:13px;display:grid;grid-template-columns:1fr auto;gap:7px;color:#fff;font:14px system-ui}
+#noow-near-alert[hidden]{display:none}
+#noow-near-alert[data-status="full"]{background:#702631;border-color:#ff7b88}
+#noow-near-alert[data-status="available"]{background:#1b533e;border-color:#8bf0b9}
+#noow-near-alert button{color:#fff;background:#0004;border:1px solid #ffffff50;border-radius:10px;padding:8px;font:700 12px system-ui}
+#noow-near-alert small{color:#e0e5eb;display:block;font-size:12px;margin-top:3px}
+
+#noow-nearby .near-filters[hidden],#noow-near-alert button[hidden]{display:none!important}
+#noow-near-alert .near-alert-actions{display:flex;align-items:start;gap:5px}
