@@ -52,8 +52,8 @@ public class MainActivity extends BridgeActivity {
         new AlertDialog.Builder(this)
             .setTitle(sq ? "Hape vetë në makinë" : "Start automatically in the car")
             .setMessage(sq
-                ? "Që Speed Eye të hapet vetë kur telefoni lidhet me Bluetooth-in e makinës, aktivizo \"Shfaq mbi app-et e tjera\" në faqen që hapet."
-                : "To open Speed Eye by itself when your phone connects to the car's Bluetooth, turn on \"Display over other apps\" on the next screen.")
+                ? "Që NooW të hapet vetë kur telefoni lidhet me Bluetooth-in e makinës, aktivizo \"Shfaq mbi app-et e tjera\" në faqen që hapet."
+                : "To open NooW by itself when your phone connects to the car's Bluetooth, turn on \"Display over other apps\" on the next screen.")
             .setPositiveButton(sq ? "Vazhdo" : "Continue", (d, w) -> {
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));

@@ -13,7 +13,7 @@ import android.os.Build;
 import android.provider.Settings;
 import java.util.Locale;
 
-/** Kur telefoni lidhet me Bluetooth-in e makinës, del njoftimi për të nisur Speed Eye me një prekje. */
+/** Kur telefoni lidhet me Bluetooth-in e makinës, del njoftimi për të nisur NooW me një prekje. */
 public class BtCarReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {
@@ -51,7 +51,7 @@ public class BtCarReceiver extends BroadcastReceiver {
         PendingIntent pi = PendingIntent.getActivity(ctx, 1, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(ctx, "car") : new Notification.Builder(ctx);
         nb.setSmallIcon(R.drawable.ic_stat_speedeye)
-          .setContentTitle("Speed Eye")
+          .setContentTitle("NooW")
           .setContentText(text)
           .setContentIntent(pi)
           .setAutoCancel(true);
