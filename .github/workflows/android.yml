@@ -83,4 +83,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete android -y --cleanup-tag || true
-          gh release create android speed-eye.apk --title "Speed Eye Android" --notes "Shkarko speed-eye.apk dhe instaloje në telefon."
+          gh release create android speed-eye.apk --title "NooW Android" --notes "Shkarko speed-eye.apk dhe instaloje në telefon."

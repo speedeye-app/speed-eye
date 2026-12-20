@@ -64,16 +64,16 @@ jobs:
           P=ios/App/App/Info.plist
           B=/usr/libexec/PlistBuddy
           $B -c "Delete :CFBundleDisplayName" $P || true
-          $B -c "Add :CFBundleDisplayName string Speed Eye" $P
-          $B -c "Add :NSLocationWhenInUseUsageDescription string Speed Eye uses your location to warn you about speed cameras, police checks and accidents on the road ahead." $P
-          $B -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string Allow Always so Speed Eye can keep warning you about speed cameras while the screen is off or you use another app, such as music or maps." $P
-          $B -c "Add :NSLocationAlwaysUsageDescription string Allow Always so Speed Eye can keep warning you about speed cameras while the screen is off." $P
+          $B -c "Add :CFBundleDisplayName string NooW" $P
+          $B -c "Add :NSLocationWhenInUseUsageDescription string NooW uses your location to warn you about speed cameras, police checks and accidents on the road ahead." $P
+          $B -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string Allow Always so NooW can keep warning you about speed cameras while the screen is off or you use another app, such as music or maps." $P
+          $B -c "Add :NSLocationAlwaysUsageDescription string Allow Always so NooW can keep warning you about speed cameras while the screen is off." $P
           $B -c "Add :UIBackgroundModes array" $P || true
           $B -c "Add :UIBackgroundModes:0 string location" $P
           $B -c "Add :UIBackgroundModes:1 string audio" $P
           $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
-          $B -c "Add :NSPhotoLibraryAddUsageDescription string Speed Eye saves your drive videos to Photos when you choose Save Video." $P
-          $B -c "Add :NSMotionUsageDescription string Speed Eye uses the compass to turn the map in the direction you are facing." $P
+          $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
+          $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
           $B -c "Add :UIRequiresFullScreen bool true" $P || true
           plutil -lint $P
           cat $P
@@ -87,7 +87,7 @@ jobs:
           if 'AVAudioSession' not in s:
               s = s.replace('import UIKit', 'import UIKit\nimport AVFoundation', 1)
               s, n = re.subn(r'(didFinishLaunchingWithOptions[^{]*\{)', r"""\1
-                  // Speed Eye: voice alerts play even with the silent switch on, mix with music
+                  // NooW: voice alerts play even with the silent switch on, mix with music
                   // and go to Bluetooth / CarPlay speakers when the phone is connected to the car.
                   do {
                       try AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
@@ -151,7 +151,7 @@ jobs:
               @objc func start(_ call: CAPPluginCall) {
                   if #available(iOS 16.2, *) {
                       let st = SpeedEyeAttributes.ContentState(
-                          title: call.getString("title") ?? "Speed Eye is active",
+                          title: call.getString("title") ?? "NooW is active",
                           distance: call.getString("distance") ?? "",
                           limit: call.getInt("limit") ?? 0,
                           speed: call.getInt("speed") ?? 0,
@@ -161,7 +161,7 @@ jobs:
                               await old.end(nil, dismissalPolicy: .immediate)
                           }
                           do {
-                              _ = try Activity.request(attributes: SpeedEyeAttributes(name: "Speed Eye"),
+                              _ = try Activity.request(attributes: SpeedEyeAttributes(name: "NooW"),
                                                        content: ActivityContent(state: st, staleDate: nil),
                                                        pushType: nil)
                               call.resolve(["ok": true])
@@ -177,7 +177,7 @@ jobs:
               @objc func update(_ call: CAPPluginCall) {
                   if #available(iOS 16.2, *) {
                       let st = SpeedEyeAttributes.ContentState(
-                          title: call.getString("title") ?? "Speed Eye is active",
+                          title: call.getString("title") ?? "NooW is active",
                           distance: call.getString("distance") ?? "",
                           limit: call.getInt("limit") ?? 0,
                           speed: call.getInt("speed") ?? 0,
@@ -264,7 +264,7 @@ jobs:
                   HStack(spacing: 14) {
                       SpeedBadge(speed: state.speed)
                       VStack(alignment: .leading, spacing: 2) {
-                          Text("Speed Eye").font(.caption).foregroundColor(.gray)
+                          Text("NooW").font(.caption).foregroundColor(.gray)
                           Text(state.title).font(.headline).foregroundColor(seColor(state.level)).lineLimit(1)
                           Text(state.distance).font(.title3).bold().foregroundColor(.white)
                       }
@@ -313,7 +313,7 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
-            <key>CFBundleDisplayName</key><string>Speed Eye</string>
+            <key>CFBundleDisplayName</key><string>NooW</string>
             <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
             <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
