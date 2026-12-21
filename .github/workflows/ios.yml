@@ -78,25 +78,21 @@ jobs:
           plutil -lint $P
           cat $P
 
-      - name: Sound through the speaker and the car (silent switch, Bluetooth, CarPlay)
+      - name: Install NooW Smart Audio (required)
         run: |
-          python3 - <<'PY'
-          import re, pathlib
-          p = pathlib.Path('ios/App/App/AppDelegate.swift')
-          s = p.read_text()
-          if 'AVAudioSession' not in s:
-              s = s.replace('import UIKit', 'import UIKit\nimport AVFoundation', 1)
-              s, n = re.subn(r'(didFinishLaunchingWithOptions[^{]*\{)', r"""\1
-                  // NooW: voice alerts play even with the silent switch on, mix with music
-                  // and go to Bluetooth / CarPlay speakers when the phone is connected to the car.
-                  do {
-                      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
-                      try AVAudioSession.sharedInstance().setActive(true)
-                  } catch { print("audio session", error) }""", s, count=1)
-              assert n == 1, 'didFinishLaunching not found'
-              p.write_text(s)
-          print(s)
-          PY
+          set -e
+          cp speed-eye-app-v2/native-ios/NoowAudioPlugin.swift ios/App/App/
+          ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
+          ruby - <<'RUBY'
+          require 'xcodeproj'
+          project = Xcodeproj::Project.open('ios/App/App.xcodeproj')
+          app = project.targets.find { |target| target.name == 'App' } or abort('App target not found')
+          group = project.main_group.children.find { |g| g.respond_to?(:path) && g.path == 'App' } or abort('App group not found')
+          app.add_file_references([group.new_reference('NoowAudioPlugin.swift')])
+          project.save
+          RUBY
+          sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="NoowAudioViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
+          grep -q NoowAudioViewController ios/App/App/Base.lproj/Main.storyboard
 
       - name: Live Activity (lock screen and Dynamic Island)
         continue-on-error: true
@@ -211,8 +207,9 @@ jobs:
           import UIKit
           import Capacitor
 
-          class MainViewController: CAPBridgeViewController {
+          class MainViewController: NoowAudioViewController {
               override open func capacitorDidLoad() {
+                  super.capacitorDidLoad()
                   bridge?.registerPluginInstance(LiveActivityPlugin())
               }
           }
@@ -368,7 +365,7 @@ jobs:
           proj.save
           puts 'Live Activity target added'
           SEFILE
-          sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="MainViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
+          sed -i '' 's/customClass="NoowAudioViewController"/customClass="MainViewController"/' ios/App/App/Base.lproj/Main.storyboard
           grep -q MainViewController ios/App/App/Base.lproj/Main.storyboard
           /usr/libexec/PlistBuddy -c "Add :NSSupportsLiveActivities bool true" ios/App/App/Info.plist || /usr/libexec/PlistBuddy -c "Set :NSSupportsLiveActivities true" ios/App/App/Info.plist
           ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
