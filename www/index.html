@@ -2,14 +2,15 @@
 <html lang="en">
 <head>
 <script src="/compat.js"></script>
-<script src="/native.js"></script>
+<script src="/native.js?v=130a"></script>
+<script src="/smart-audio.js?v=130a"></script>
 <script src="/trip-core.js"></script>
-<script src="/config.js?v=130"></script>
+<script src="/config.js?v=130a"></script>
 <script src="/rk-backend.js?v=130"></script>
-<script src="/extras.js?v=130"></script>
+<script src="/extras.js?v=130a"></script>
 <script src="/i18n.js"></script>
 <script src="/drives.js"></script>
-<script src="/mobility.js"></script>
+<script src="/mobility.js?v=130a"></script>
 <script src="/motion.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -1229,6 +1230,7 @@ function stopTones() {
   repeats = 0
   spokenAlert = ''
   audio.pause()
+  void window.RK_SMART_AUDIO?.stop()
 }
 audio.addEventListener('ended', () => {
   if (repeats <= 0) {
@@ -1255,6 +1257,20 @@ async function playTones(count, fixedCamera = false, message = '') {
     try { if (rkMode === 'vibrate') navigator.vibrate?.([400,150,400,150,400]) } catch {}
     try { window.RK_NATIVE_NOTIFY?.() } catch {}
     return true
+  }
+  // Prefer the native navigation audio engine. It follows the system's route
+  // automatically and only ducks music for the duration of the alert.
+  if (window.RK_SMART_AUDIO?.available()) {
+    const result = await window.RK_SMART_AUDIO.play(count, fixedCamera, rkMode === 'voice' ? message : '')
+    if (result?.ok) {
+      audioReady = true
+      soundUnlock.hidden = true
+      return true
+    }
+    // Never override active calls or another alert, and avoid invisible web audio
+    // in the background. The local notification remains the fallback there.
+    if (result?.busy || result?.reason === 'call_active' ||
+        result?.reason === 'audio_focus_unavailable' || result?.reason === 'audio_session_unavailable' || document.visibilityState !== 'visible') return false
   }
   const run = {}
   playback = run
@@ -1437,7 +1453,10 @@ function checkAlerts() {
   const rkStages = [3000,2000,1500,1000,500,300,100]
   const stage = Math.max(1, rkStages.filter(t => meters <= t).length)
   window.RK_CURRENT_ALERT={id:report.id,lat:report.lat,lon:report.lon,kind:report.kind||'radar',meters,stage,camKind:report.camKind||null,limit:report.limit||null,ts:Date.now(),title:label,body:message}
-  if(radar||fixedCamera||report.kind==='suspect'||report.kind==='police')try{window.RK_NATIVE_NOTIFY?.(window.RK_CURRENT_ALERT)}catch{}
+  const alertForNotification = window.RK_CURRENT_ALERT
+  const notifyRadar = radar || fixedCamera || report.kind==='suspect' || report.kind==='police'
+  const nativeAudio = window.RK_SMART_AUDIO?.available() === true
+  if(notifyRadar && !nativeAudio)try{window.RK_NATIVE_NOTIFY?.(alertForNotification)}catch{}
   const focusKey = report.id
   if (!fixedCamera && focusedAlert !== focusKey) {
     focusedAlert = focusKey
@@ -1446,12 +1465,16 @@ function checkAlerts() {
   soundUnlock.hidden = audioReady
   if (!radar && !fixedCamera && !['crash','police'].includes(report.kind) && meters > 1000) return
   const toneStage = (radar || fixedCamera || ['crash','police'].includes(report.kind)) ? stage : 1
-  if (toneStage <= (alertStages.get(report.id) || 0)) return
-  if (!audioReady || !audio.paused) return
+  if (toneStage <= (alertStages.get(report.id) || 0)) {
+    if (notifyRadar && nativeAudio) window.RK_NATIVE_NOTIFY?.(alertForNotification, true)
+    return
+  }
+  if (!audioReady || !audio.paused || window.RK_SMART_AUDIO?.busy()) return
   alertStages.set(report.id, toneStage)
   window.RK_LAST_ALERT = {id: report.id, lat: report.lat, lon: report.lon, kind: fixedCamera ? 'fixed' : (report.kind || 'radar'), meters, at: rkStages[stage - 1], camKind: report.camKind || null, limit: report.limit || null, ts: Date.now()}
   const spoken = fixedCamera ? "Fixed speed camera ahead" : radar ? "Reported speed trap ahead" : ''
   void playTones(meters <= 300 ? 5 : 3, fixedCamera, report.kind === 'suspect' ? "Caution, possible speed trap ahead" : report.kind === 'police' ? "Caution, possible police check ahead" : report.kind === 'crash' ? "Caution, accident ahead" : spoken).then(started => {
+    if (notifyRadar && nativeAudio) window.RK_NATIVE_NOTIFY?.(alertForNotification, started)
     if (!started && alertStages.get(report.id) === toneStage) alertStages.delete(report.id)
   })
 }
@@ -2737,34 +2760,30 @@ function limShow(value, over) {
 
 // ===== v103: sound test that reports what happened + iOS speech unlock =====
 function rkSpeechUnlock() {
+  if(window.RK_SMART_AUDIO?.available())return
   try { const sp = window.speechSynthesis; if (!sp) return; const u = new SpeechSynthesisUtterance(' '); u.volume = 0; sp.speak(u) } catch {}
 }
 document.addEventListener('touchend', rkSpeechUnlock, {once:true, capture:true})
 document.addEventListener('click', rkSpeechUnlock, {once:true, capture:true})
 document.querySelector('#audio-test').onclick = async () => {
-  const sp = window.speechSynthesis
-  let speech = 'no speech'
+  const mode = window.RK_SET?.().sound || 'voice'
+  const btn = document.querySelector('#audio-test')
+  if (btn.disabled || window.RK_SMART_AUDIO?.busy()) return
+  btn.disabled = true
   try {
-    if (sp) {
-      sp.cancel()
-      const u = new SpeechSynthesisUtterance('NooW. Fixed camera ahead, limit 50.')
-      u.lang = 'en-US'; u.volume = 1
-      const v = (sp.getVoices() || []).filter(x => /^en/i.test(x.lang || ''))
-      if (v.length) u.voice = v[0]
-      u.onerror = e => { try { window.RK_REPORT_ERROR && window.RK_REPORT_ERROR('Sound test speech error: ' + (e && e.error), 'audio-test') } catch {} }
-      sp.speak(u)
-      speech = 'speech started, voices ' + (sp.getVoices() || []).length
-    }
-  } catch (e) { speech = 'speech failed ' + (e && e.message) }
-  let tone = 'tone ok'
-  try { audio.src = '/assets/alarm-fixed.wav?v=56'; audio.currentTime = 0; audio.volume = 1; await audio.play() } catch (e) { tone = 'tone failed ' + ((e && (e.name + ' ' + e.message)) || e) }
-  const msg = /failed/.test(tone + speech) ? 'Sound problem: ' + tone + ' · ' + speech : 'Sound test playing. If you hear nothing, press the volume-up button.'
-  try { window.RK_MAP_BANNER && window.RK_MAP_BANNER(msg) } catch {}
-  try { window.RK_REPORT_ERROR && window.RK_REPORT_ERROR('Sound test: ' + tone + ' | ' + speech + ' | mode ' + (window.RK_SET ? window.RK_SET().sound : '?'), 'audio-test') } catch {}
+    const started = await playTones(1, true, 'NooW. Fixed camera ahead, limit 50.')
+    const route = window.RK_SMART_AUDIO?.route()
+    const output = {car:'CarPlay / car',bluetooth:'Bluetooth',phone:'Phone',headphones:'Headphones',system:'System audio'}[route] || 'System audio'
+    const msg = started ? (mode === 'off' || mode === 'vibrate' ? 'Silent / vibration alert mode is selected.' : 'Test alert started · '+output) : 'Audio could not start. Check media volume and try again when parked.'
+    const target = document.querySelector('[data-noow-audio-test]')
+    if (target) target.textContent = msg
+    else window.RK_MAP_BANNER?.(msg)
+  } finally { btn.disabled = false }
 }
 
 // ===== v103: sound is armed by itself (before, alerts stayed silent until a hidden "Enable sound" button was tapped) =====
 async function rkArmAudio() {
+  if(window.RK_SMART_AUDIO?.available()){audioReady=true;return}
   if (audioReady || !audio.paused) return
   try {
     audio.muted = true

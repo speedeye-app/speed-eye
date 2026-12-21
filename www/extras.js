@@ -245,9 +245,9 @@
       seg('sound', L.sound, [['voice', L.voice], ['tone', L.tone], ['vibrate', L.vib], ['off', L.off]], c.sound) +
       '<div class="noow-setting-list">' +
       settingSwitch('autoDrive', L.auto, c.autoDrive) +
-      settingSwitch('autoCar', 'Car Bluetooth / CarPlay', c.autoCar) +
-      '<button type="button" data-a="car" class="noow-subaction">'+(platform()==='ios'?'Set up Bluetooth automation (Shortcuts)':'Choose paired car')+'</button>' +
-      (platform()==='android'?'<button type="button" data-a="overlay" class="noow-subaction">Allow automatic opening (optional)</button>':'') +
+      settingSwitch('autoCar', 'Detect connected car', c.autoCar) +
+      '<div class="noow-setting-row"><span class="noow-setting-label">Audio output</span><span class="noow-setting-label" data-noow-audio-status>Automatic</span></div>' +
+      '<p class="noow-settings-note">Alerts use your current phone or car audio automatically. No separate pairing or Shortcuts needed for sound.</p>' +
       settingSwitch('autoStop', 'End drive after 3 minutes parked', c.autoStop) +
       settingSwitch('keepScreen', 'Keep screen awake in NooW', c.keepScreen) +
       settingSwitch('lockscreen', 'Lock screen radar alerts', c.lockscreen) +
@@ -255,6 +255,7 @@
       settingSwitch('smart', L.smart, smartOn) + '</div>' +
       '<p class="noow-settings-note">45,794 camera points in the included database; live reports and added cameras update separately. Coverage is not guaranteed for every road.</p>' +
       '<div class="noow-settings-actions"><button type="button" data-a="test">' + L.test + '</button><button type="button" data-a="feedback">Send feedback</button></div>' +
+      '<p class="noow-map-status" data-noow-audio-test role="status"></p>' +
       '<p class="noow-settings-footer"><a href="/privacy/">' + T.privacy + '</a> <span>v' + VER + '</span></p></div></section>'
     function close(){
       o.remove()
@@ -294,6 +295,12 @@
     })
     document.body.appendChild(o)
     o.querySelector('[data-map-status]').textContent=window.RK_MAP_STATUS?.()||'Map status unavailable'
+    window.RK_SMART_AUDIO?.status().then(function (r) {
+      const target=o.querySelector('[data-noow-audio-status]');
+      if(!target)return;
+      const names={car:'CarPlay / car',bluetooth:'Bluetooth',phone:'Phone',headphones:'Headphones',system:'Automatic'};
+      target.textContent=r?.available?(names[r.route]||'Automatic'):'System audio';
+    }).catch(()=>{})
   }
   window.RK_OPEN_SETTINGS = openSettings
   function gearButton() {

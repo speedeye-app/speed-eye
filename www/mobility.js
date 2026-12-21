@@ -10,7 +10,8 @@
   const drive=()=>document.body?.classList.contains('drive-on');
   const stationary=()=>{const s=core.state();return s.lastSpeed!==null&&s.lastSpeed<1.5&&s.fixAt!==null&&Date.now()-s.fixAt<30000;};
   function native(method,data={}){
-    const p=plugin();
+    const audio=C?.Plugins?.NoowAudio;
+    const p=(window.RK_SMART_AUDIO?.available() && (method==='getCarState' || (method==='setCarAutomation' && C?.getPlatform?.()==='android'))) ? audio : plugin();
     try {if(p?.[method])return Promise.resolve(p[method](data)).catch(()=>null)}catch{}
     return Promise.resolve(null);
   }
@@ -75,17 +76,7 @@
     updateAwake();void carPoll();
   }
   async function chooseCar(){
-    if(C?.getPlatform?.()!=='android'){if(C?.getPlatform?.()!=='ios'){alert('Car Bluetooth automation is available in the installed NooW iPhone or Android app.');return}alert('iPhone: open Shortcuts → Automation → Bluetooth or CarPlay → choose your car → Open App: NooW. Unlock the phone when required.');return}
-    const res=await native('pairedCars');
-    if(!res?.devices){alert('Allow Nearby devices in Android Settings, or update NooW to the new native build.');return}
-    const host=document.createElement('div');host.id='noow-car-list';host.className='noow-car-sheet';
-    const title=document.createElement('h2');title.textContent='Choose your paired car';host.append(title);
-    for(const car of res.devices){
-      const b=document.createElement('button');b.type='button';b.textContent=car.name||'Bluetooth device';
-      b.onclick=()=>{window.RK_SAVE_SETTINGS?.({carAddress:car.address,autoCar:true});host.remove();applySettings();window.RK_OPEN_SETTINGS?.();};host.append(b);
-    }
-    const clear=document.createElement('button');clear.textContent='Use detected car audio';clear.onclick=()=>{window.RK_SAVE_SETTINGS?.({carAddress:'',autoCar:true});host.remove();applySettings();window.RK_OPEN_SETTINGS?.();};host.append(clear);
-    const close=document.createElement('button');close.textContent='Close';close.onclick=()=>host.remove();host.append(close);document.body.append(host);
+    window.RK_MAP_BANNER?.('NooW uses the system audio output automatically. No separate car pairing is required.');
   }
   function onVisible(){
     lastNative=null;

@@ -15,10 +15,11 @@
     Promise.resolve(LN.requestPermissions && LN.requestPermissions()).catch(function () {});
     if (LN.createChannel) {
       Promise.resolve(LN.createChannel({ id: 'radar', name: 'Radar', description: 'Radar alerts', importance: 5, visibility: 1, vibration: true })).catch(function () {});
+      Promise.resolve(LN.createChannel({ id: 'noow_visual_radar', name: 'Radar visual alerts', importance: 4, visibility: 1, sound: '', vibration: false })).catch(function () {});
     }
   }
   var lastNotif = 0, nid = 1000, notified = {};
-  function notify(alert) {
+  function notify(alert, audioHandled = false) {
     if (document.visibilityState === 'visible' || window.RK_SET?.().lockscreen === false) return;
     const a = alert && alert.id ? alert : window.RK_CURRENT_ALERT;
     if(!a||!['radar','fixed','suspect','police'].includes(a.kind)||Date.now()-a.ts>30000)return;
@@ -28,10 +29,15 @@
     lastNotif=now;notified[key]={stage:a.stage,at:now};
     if(Object.keys(notified).length>300)notified={[key]:notified[key]};
     const snd=window.RK_SET?.().sound||'voice';
-    const data={id:++nid,title:'NooW · '+(a.title||'Radar ahead'),body:a.body||'Camera ahead',sound:snd!=='off'&&snd!=='vibrate'};
+    const data={id:++nid,title:'NooW · '+(a.title||'Radar ahead'),body:a.body||'Camera ahead',sound:!audioHandled&&snd!=='off'&&snd!=='vibrate'};
     const rich=P.NoowMobility||P.LiveActivity;
     function standard(){
-      try{if(LN)Promise.resolve(LN.schedule({notifications:[{id:data.id,title:data.title,body:data.body,channelId:'radar',...(data.sound?{}:{sound:''})}]})).catch(()=>{})}catch{}
+      try{if(LN)Promise.resolve(LN.schedule({notifications:[{id:data.id,title:data.title,body:data.body,channelId:data.sound?'radar':'noow_visual_radar',...(data.sound?{}:{sound:''})}]})).catch(()=>{})}catch{}
+    }
+    // Native visual channel is explicitly silent after a spoken/tonal alert.
+    // If the presentation fails, the regular local notification remains the fallback.
+    if(audioHandled && window.RK_SMART_AUDIO?.available() && P.NoowAudio?.notifyVisual) {
+      try { Promise.resolve(P.NoowAudio.notifyVisual(data)).then(r=>{if(!r?.ok)standard()}).catch(standard); return; } catch {}
     }
     try{
       if(rich?.notifyRadar)Promise.resolve(rich.notifyRadar(data)).then(r=>{if(!r?.ok)standard()}).catch(standard);
