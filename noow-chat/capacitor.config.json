@@ -1,0 +1,17 @@
+{
+  "appId": "com.speedeye.chat",
+  "appName": "NooW Chat",
+  "webDir": "www",
+  "server": {
+    "url": "https://astounding-malabi-c4be78.netlify.app/chat/",
+    "cleartext": false,
+    "allowNavigation": ["astounding-malabi-c4be78.netlify.app"]
+  },
+  "ios": {
+    "backgroundColor": "#0f121a",
+    "contentInset": "never"
+  },
+  "android": {
+    "backgroundColor": "#0f121a"
+  }
+}
