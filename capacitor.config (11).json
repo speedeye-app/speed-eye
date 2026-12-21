@@ -1,0 +1,22 @@
+{
+  "appId": "com.speedeye.app",
+  "appName": "NooW",
+  "webDir": "www",
+  "server": {
+    "url": "https://astounding-malabi-c4be78.netlify.app",
+    "cleartext": false,
+    "allowNavigation": ["astounding-malabi-c4be78.netlify.app"]
+  },
+  "android": {
+    "useLegacyBridge": true,
+    "backgroundColor": "#07070a"
+  },
+  "ios": {
+    "backgroundColor": "#07070a"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#d2042d"
+    }
+  }
+}

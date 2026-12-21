@@ -1,0 +1,2831 @@
+<!doctype html>
+<html lang="en">
+<head>
+<script src="/compat.js"></script>
+<script src="/native.js?v=130a"></script>
+<script src="/smart-audio.js?v=130a"></script>
+<script src="/trip-core.js"></script>
+<script src="/config.js?v=130a"></script>
+<script src="/rk-backend.js?v=130"></script>
+<script src="/extras.js?v=130a"></script>
+<script src="/i18n.js"></script>
+<script src="/drives.js"></script>
+<script src="/mobility.js?v=130a"></script>
+<script src="/motion.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<link rel="manifest" href="/manifest-berry.webmanifest">
+<link rel="apple-touch-icon" href="/icon-berry.png">
+<meta name="theme-color" content="#07070a">
+<title>NooW</title>
+<link rel="stylesheet" href="/assets/leaflet.css">
+<style>
+:root{color-scheme:dark;--bg:#0c1917;--surface:#142724;--line:#324641;--text:#f1faf2;--muted:#b2c9c0;--mint:#bcf883;--amber:#ffce80}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}button{font:inherit;cursor:pointer}button:focus-visible,summary:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+main{max-width:1240px;margin:auto;padding:clamp(14px,3vw,34px);padding-bottom:max(20px,env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:clamp(20px,4vw,44px)}
+.brand,.actions{display:flex;align-items:center;gap:10px}.brand{font-weight:800}.brand img{width:42px;height:42px;border:1px solid #436859;border-radius:12px}
+.actions button,.secondary,.locate{border:1px solid var(--line);border-radius:12px;background:#192e29;color:var(--text);padding:10px 13px;font-weight:650}
+.hero{display:flex;justify-content:space-between;align-items:end;gap:16px;margin-bottom:18px}
+h1,h2,p{margin:0}h1{font-size:clamp(30px,7vw,64px);letter-spacing:-.055em;line-height:1.01}h2{font-size:19px;letter-spacing:-.025em}
+.hero p,.explain{color:var(--muted);margin-top:8px;font-size:15px;line-height:1.45}
+.layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(280px,1fr);gap:16px;align-items:start}
+.map-wrap,.panel{border:1px solid var(--line);border-radius:21px;background:var(--surface);overflow:hidden}
+.map-wrap{position:relative;isolation:isolate}.map-toolbar{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;gap:10px}.map-toolbar span{font-weight:750}
+#map{height:clamp(320px,62vh,630px);background:#d9e2d8}.locate{position:absolute;right:12px;top:66px;z-index:500;box-shadow:0 3px 12px #0004}
+.sidebar{display:grid;gap:12px}.panel{padding:16px}.panel h2{margin-bottom:10px}#status{color:var(--muted);font-size:15px;line-height:1.4;min-height:22px;margin:0 0 12px}
+.controls{display:grid;gap:8px}.controls button,.dialog-button{width:100%;border:0;border-radius:12px;min-height:46px;padding:11px 14px;font-weight:800}
+#report,.dialog-button{background:var(--mint);color:#142416}#start{background:#29463d;color:var(--text)}#report:disabled{background:#253b35;color:#a9c0b7;cursor:default}
+#alarm{background:var(--amber);color:#302211;padding:12px 15px;border-radius:12px;font-weight:750;margin-bottom:12px}
+.title-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}.count{color:var(--mint);font-weight:800}
+#report-list{display:grid;max-height:260px;overflow:auto;padding:0;margin:0;list-style:none}
+#report-list button{display:flex;justify-content:space-between;gap:10px;text-align:left;width:100%;border:0;border-top:1px solid var(--line);background:transparent;color:var(--text);padding:12px 0;overflow-wrap:anywhere}
+#report-list small{white-space:nowrap;color:var(--muted)}.empty{color:var(--muted);line-height:1.45;font-size:15px}
+dialog{max-width:min(440px,calc(100% - 28px));width:100%;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:20px}
+dialog::backdrop{background:#06110ddd}dialog p{margin:12px 0;line-height:1.5;color:var(--muted)}#share-feedback{color:var(--mint)}
+@media(max-width:760px){header{margin-bottom:18px}.layout{grid-template-columns:1fr;gap:12px}.map-wrap{grid-row:2}.sidebar{display:contents}.drive{grid-row:1}.reports{grid-row:3}.drive h2{display:none}.controls{grid-template-columns:1fr 1fr}.panel{padding:12px}.hero{margin-bottom:13px}#map{height:clamp(300px,49vh,570px)}}
+@media(max-width:360px){.actions button{padding:8px}.brand img{display:none}}
+
+#map .leaflet-tile-pane{filter:saturate(1.65) contrast(1.12)}
+.controls{grid-template-columns:1fr auto}
+#report{display:grid;place-items:center;width:60px;min-height:52px;background:#db263e;color:#fff}
+#report:disabled{background:#782a35;color:#ffbdc5}
+.report-symbol{display:grid;place-items:center;border:2px solid currentColor;border-radius:50%;width:26px;height:26px;font-size:18px;font-weight:900;line-height:1}
+#audio-test{margin-top:10px;font-size:14px}
+
+.controls{grid-template-columns:1fr auto;align-items:center}
+#report{position:relative;width:68px;height:68px;border-radius:22px;background:linear-gradient(150deg,#ff5462,#c01834);box-shadow:0 6px 18px #d9243840}
+#report:disabled{background:#782a35;box-shadow:none;color:#ffc8ce}
+.report-symbol{position:relative;width:37px;height:37px;border:1px solid currentColor;background:repeating-radial-gradient(circle,currentColor 0 1px,transparent 1px 6px);font-size:0}
+.report-symbol::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 30deg,#fff8,transparent 80deg,transparent 360deg)}
+.report-symbol::after{content:"";position:absolute;top:6px;right:7px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:0 0 7px #fff}
+.drive-tools,.filters{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.filters{margin:0 0 12px}
+.filters button,.drive-tools button{font-size:14px}
+button[aria-pressed="true"]{background:#bcf883;color:#142416}
+.report-item .confirm{border:1px solid #426457;border-radius:10px;width:auto;margin:0 0 10px;padding:6px 10px;font-size:14px}
+.report-item .confirm:disabled{opacity:.62;cursor:default}
+.report-detail{display:block;color:#b2c9c0;font-size:13px;margin-top:4px}
+
+:root{--bg:#0b1020;--surface:#141e34;--line:#344465;--muted:#b9c7e0;--text:#f7f9ff;--mint:#d8f67b;--amber:#ffd567}
+body{background:radial-gradient(ellipse at 95% 0,#283354 0,transparent 45%),var(--bg)}
+main{max-width:1280px}header{margin-bottom:16px}.brand img{border-color:#536891}.actions button,.secondary,.locate{background:#1b2944;border-color:var(--line)}
+.hero{position:relative;isolation:isolate;overflow:hidden;background:#d8f67b;color:#101725;border-radius:24px;min-height:155px;padding:clamp(18px,4vw,42px);align-items:center}
+.hero::after{content:"";position:absolute;z-index:-1;right:-16%;top:-88%;width:57%;height:280%;transform:rotate(31deg);opacity:.36;background:repeating-linear-gradient(90deg,#182b35 0 2px,transparent 2px 17px, #182b35 17px 20px,transparent 20px 76px);mask-image:linear-gradient(90deg,transparent,#000 35%)}
+.hero h1{font-size:clamp(34px,7vw,72px);max-width:14ch}.hero p{color:#2e3d38;font-weight:650;max-width:37ch}
+.layout{grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr)}.map-wrap,.panel{border-color:#35476a}.map-toolbar{background:#192740}.map-toolbar span{font-weight:800}
+.drive h2{font-size:22px}.controls{display:block}.controls #start{width:100%;background:#263954;color:#eef5ff;margin:0 0 9px}.drive-tools{margin-top:8px}
+.report-dock{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.report-dock button,.report-dock #report{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;width:100%;height:auto;min-height:67px;border:1px solid #ffffff25;border-radius:13px;padding:7px 3px;font-size:12px;font-weight:800;color:#fff;white-space:nowrap;box-shadow:none}
+.report-dock #report{background:#b91e37}.report-dock .crash{background:#9b4522}.report-dock .closure{background:#573589}.report-dock .hazard{background:#125b73}
+.report-dock button:disabled{opacity:.65;cursor:default}.report-dock #report:disabled{background:#b91e37;color:#fff}
+.report-dock .report-symbol{width:24px;height:24px}.report-dock .report-symbol::after{width:4px;height:4px;right:4px;top:4px}
+.category-icon{font-size:23px;line-height:24px;height:24px}.report-detail{color:var(--muted)}
+#kind-filter{background:#1b2944;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:8px;font:inherit;max-width:100%;margin:0 0 9px}
+#map .leaflet-tile-pane{filter:saturate(1.48) contrast(1.07)}.leaflet-container .leaflet-popup-content-wrapper,.leaflet-container .leaflet-popup-tip{background:#192740;color:#fff}
+@media(max-width:760px){.hero{min-height:125px;padding:17px}.hero h1{font-size:clamp(34px,9vw,53px)}.hero p{font-size:14px}.layout{grid-template-columns:1fr}.drive h2{display:block;font-size:17px;margin-bottom:6px}.drive-tools{margin-top:0}.report-dock{margin-top:8px}.controls #start{margin-bottom:8px}.map-toolbar .secondary{padding:8px 10px}}
+
+#alarm[hidden]{display:none}
+#alarm:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#alarm button{border:1px solid #73561c;border-radius:8px;padding:6px 10px;background:#34260b;color:#fff2ce;font-weight:750}
+.report-item .dismiss{border-color:#aa6171;color:#ffd2da;margin-left:5px}
+.map-toolbar{flex-wrap:wrap}.locate{top:auto;bottom:28px}#language{text-decoration:none}.actions{flex-wrap:wrap;justify-content:flex-end}
+.map-wrap{position:relative;isolation:isolate}
+.map-stage{position:relative}
+#map{height:clamp(480px,76vh,900px);height:clamp(480px,76dvh,900px)}
+.map-controls{position:absolute;z-index:510;right:10px;top:12px;display:flex;flex-direction:column;align-items:center;gap:7px;pointer-events:none}
+.map-controls button{pointer-events:auto;touch-action:manipulation}
+.map-controls .report-dock{display:flex;flex-direction:column;gap:7px;margin:0}
+.map-controls .map-round,.map-controls .report-dock button,.map-controls .report-dock #report{height:44px;width:44px;min-height:44px;padding:0;display:grid;place-items:center;border-radius:14px;box-shadow:0 2px 9px #0006;font-size:0}
+.map-controls .map-round{border:1px solid #ffffff40;background:#17243b;color:#fff}
+.map-controls .map-round[aria-pressed="true"]{background:#d8f67b;color:#17243b}
+.map-controls .report-dock .report-symbol{width:23px;height:23px}
+.map-controls .category-icon,.map-icon{font-size:21px;line-height:1}
+.camera-glyph{box-sizing:border-box;position:relative;display:block;width:19px;height:13px;border:2px solid currentColor;border-radius:3px}
+.camera-glyph::after{content:"";position:absolute;left:5px;top:2px;width:5px;height:5px;border:1.5px solid currentColor;border-radius:50%}
+.camera-glyph::before{content:"";position:absolute;left:2px;top:-5px;width:6px;height:3px;background:currentColor;border-radius:1px}
+.fixed-camera-pin{display:grid;place-items:center;background:#5432bb;color:white;border:2px solid white;border-radius:8px;box-shadow:0 2px 5px #0008}
+.fixed-camera-pin .camera-glyph{transform:scale(.76)}
+.fixed-camera-credit{font-size:10px;line-height:1.2;color:#becae1;margin:0;padding:4px 8px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+@media(max-width:760px){
+  main{padding:9px 0 max(12px,env(safe-area-inset-bottom))}
+  header{margin:0 10px 8px}.brand img{width:32px;height:32px}.actions{gap:4px}.actions button,.actions a{padding:6px 8px;font-size:13px}
+  .hero{display:none}.layout{display:flex;flex-direction:column;gap:10px}.map-wrap{width:100%;border-radius:0;border-inline:0}.sidebar{display:grid;width:100%;gap:10px;padding:0 10px}
+  .map-toolbar{padding:5px 10px}.map-toolbar span{font-size:14px}.map-toolbar .secondary{padding:5px 8px;font-size:13px}
+  #map{height:calc(100svh - 96px);min-height:410px}.map-controls{right:10px;top:12px}
+  #alarm{margin-inline:8px}
+}
+@media(max-height:480px){.map-controls{gap:4px}.map-controls .report-dock{gap:4px}.map-controls .map-round,.map-controls .report-dock button,.map-controls .report-dock #report{height:38px;width:38px;min-height:38px}}
+
+.map-controls .map-round,.map-controls .report-dock button,.map-controls .report-dock #report{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px}
+.map-controls .map-label{display:block;font-size:9px;font-weight:750;line-height:1;letter-spacing:-.2px;white-space:nowrap}
+@media(max-height:480px){.map-controls .map-label{font-size:8px}}
+
+#map{isolation:isolate;z-index:0}
+#map-feedback{position:absolute;left:10px;right:65px;top:12px;z-index:520;margin:0;padding:7px 10px;border-radius:9px;background:#17243bee;color:white;font-size:13px;pointer-events:none;box-shadow:0 2px 7px #0005}
+.map-controls .report-dock button[aria-disabled="true"]{opacity:.58}
+
+
+:root{--bg:#27292a;--surface:#36383a;--line:#606265;--text:#f5f5f4;--muted:#d0d1d0}
+body{background:linear-gradient(145deg,#393b3d,#27292a 65%);color:#f5f5f4}
+header,.map-toolbar,.panel{background-color:#3d3f41;border-color:#606265}
+.actions button,.actions a,.secondary,.controls #start,#start,.map-controls .map-round,#kind-filter{background:#4a4c4e;border-color:#707375;color:#fff}
+button[aria-pressed="true"],.map-controls .map-round[aria-pressed="true"]{background:#c2c4c5;border-color:#f0f1f1;color:#171819}
+#map-feedback,.leaflet-container .leaflet-popup-content-wrapper,.leaflet-container .leaflet-popup-tip{background:#333537;color:#f5f5f4}
+#map{background:#13171d;color-scheme:dark}
+#map .leaflet-tile-pane{filter:grayscale(.78) invert(1) contrast(1.04) brightness(1.12) sepia(.10) hue-rotate(175deg)}
+#map .leaflet-control-zoom a{background:#20252c;color:#f5f7fa;border-color:#494f58}
+#map .leaflet-control-attribution{background:#1b2028ed;color:#e9edf2}
+#map .leaflet-control-attribution a{color:#f3f3f3}
+.fixed-camera-credit,.report-detail{color:#d0d1d0}
+
+.alert-arrows{display:none;color:#ff4d59;gap:7px;align-items:center;min-height:24px}
+#alarm[data-camera="true"] .alert-arrows{display:inline-flex}
+.alert-arrows i{width:12px;height:12px;border-top:3px solid currentColor;border-left:3px solid currentColor;transform:translateY(4px) rotate(45deg);animation:camera-arrow .95s ease-in-out infinite alternate}
+.alert-arrows i:nth-child(2){animation-delay:.09s}.alert-arrows i:nth-child(3){animation-delay:.18s}.alert-arrows i:nth-child(4){animation-delay:.27s}.alert-arrows i:nth-child(5){animation-delay:.36s}
+@keyframes camera-arrow{from{transform:translateY(5px) rotate(45deg);opacity:.55}to{transform:translateY(-3px) rotate(45deg);opacity:1}}
+@media(prefers-reduced-motion:reduce){.alert-arrows i{animation:none}}
+
+#map .leaflet-tile-pane{filter:none}
+#map .leaflet-satellite-imagery-pane{filter:brightness(.87) saturate(1.03)}
+#map .leaflet-satellite-roads-pane{pointer-events:none}
+#alarm{position:absolute;z-index:530;bottom:18px;left:12px;right:64px;margin:0;padding:11px 12px;border:1px solid #79828d;border-radius:14px;background:#20252df5;color:#fff;box-shadow:0 4px 16px #0008}
+#alarm:not([hidden]){justify-content:flex-start}
+#alarm button{border-color:#717985;background:#333b46;color:#f7f7f7}
+.alert-arrows{width:42px;flex:0 0 42px;color:#ff5360;gap:0}
+#alarm[data-camera="true"] .alert-arrows{display:flex;flex-direction:column-reverse;justify-content:center;align-items:center}
+.alert-arrows i{display:block;width:36px;height:8px;flex:0 0 8px;border:0;border-radius:0;background:currentColor;clip-path:polygon(0 63%,50% 0,100% 63%,100% 100%,50% 37%,0 100%);transform:none;animation:arrow-rise .95s ease-in-out infinite}
+.alert-arrows i:nth-child(1){width:38px}.alert-arrows i:nth-child(2){width:34px}.alert-arrows i:nth-child(3){width:30px}.alert-arrows i:nth-child(4){width:26px}.alert-arrows i:nth-child(5){width:22px}
+@keyframes arrow-rise{0%,100%{transform:translateY(2px);opacity:.62}55%{transform:translateY(-3px);opacity:1}}
+@media(prefers-reduced-motion:reduce){.alert-arrows i{animation:none}}
+
+:root{--bg:#271824;--surface:#382635;--line:#71516b;--text:#fff4fb;--muted:#e3cadb;--mint:#f5bedc}
+body{background:linear-gradient(150deg,#4b2c44,#281824 65%);color:#fff4fb}
+header,.map-toolbar,.panel{background:#54334b;border-color:#805a75}
+.actions button,.actions a,.secondary,.controls #start,#start,.map-controls .map-round,#kind-filter{background:#65405b;border-color:#9a6b88;color:#fff4fb}
+button[aria-pressed="true"],.map-controls .map-round[aria-pressed="true"]{background:#f1b9d6;color:#36182d;border-color:#ffe0f0}
+#map,#map .leaflet-control-zoom a{background:#f2efe9;color:#352138;color-scheme:light}
+#map .leaflet-tile-pane{filter:brightness(.95) saturate(1.04) contrast(1.07)}
+#map .leaflet-control-attribution{background:#fffef2e8;color:#32242d}
+#map .leaflet-control-attribution a{color:#32242d}
+#map-feedback,#alarm{background:#3b2335f5;color:#fff4fb;border-color:#b1769f}
+.hero{background:#e8afce;color:#38182e}.hero p{color:#512d46}
+
+#map{background:#202a36;color-scheme:dark}
+#map .leaflet-tile-pane{filter:none}
+#map .fallback-road-tiles{filter:grayscale(.78) invert(.94) contrast(1.03) sepia(.22) hue-rotate(165deg)}
+#map .leaflet-control-attribution{background:#263343e8;color:#eef2fa}
+#map .leaflet-control-attribution a{color:#eef2fa}
+
+:root{--bg:#240f19;--surface:#381724;--line:#895267;--text:#fff2f6;--muted:#e8bccb;--mint:#ffabbc}
+body{background:#240f19;color:#fff2f6}
+header,.map-toolbar,.panel{background:#4b1c32;border-color:#895267}
+.actions button,.actions a,.secondary,.controls #start,#start,.map-controls .map-round,#kind-filter{background:#602640;border-color:#a66a81;color:#fff2f6}
+.map-controls #search-open,button[aria-pressed="true"],.map-controls .map-round[aria-pressed="true"]{background:#efa4bc;color:#310e20;border-color:#ffd1df}
+#map{background:#eee7dc;color-scheme:light}
+#map .fallback-road-tiles{filter:brightness(.97) saturate(.88) contrast(1.05)}
+#map .leaflet-control-attribution,#map .leaflet-control-zoom a{background:#f9f0e4;color:#4d392a}
+#map .leaflet-control-attribution a{color:#4d392a}
+#alarm,#map-feedback{background:#321222f5;border-color:#a66a81;color:#fff2f6}
+.hero{background:#efa4bc;color:#310e20}.hero p{color:#55233a}
+.search-sheet{max-width:min(450px,calc(100% - 22px));width:100%;border:1px solid #a66a81;border-radius:17px;padding:17px;background:#381724;color:#fff2f6;max-height:80dvh;overflow:auto}
+.search-sheet::backdrop{background:#170912bf}
+.search-form{display:flex;gap:8px}.search-form input{color-scheme:dark;min-width:0;flex:1;border:1px solid #895267;background:#240f19;color:#fff2f6;border-radius:10px;padding:10px;font:inherit;font-size:16px}
+.search-sheet button{border:1px solid #a66a81;background:#602640;color:#fff2f6;border-radius:9px;padding:8px 10px;font:inherit}
+.search-sheet button:disabled{opacity:.65}.search-sheet a{color:#ffd1df}
+.search-sheet ul{list-style:none;padding:0;margin:8px 0}
+.search-sheet li button{width:100%;text-align:left;margin-bottom:5px;overflow-wrap:anywhere}
+.search-sheet .search-actions{display:flex;justify-content:space-between;gap:8px}
+.fixed-camera-pin{background:#a73a13;border-color:#fff3e6;width:27px;height:27px}
+#map{background:#dedace;color-scheme:light}
+#map .leaflet-tile-pane{filter:none}
+.user-car-icon{background:none;border:0}
+.user-car{display:block;position:absolute;left:5px;top:2px;width:18px;height:29px;border:2px solid #fff;border-radius:7px 7px 6px 6px;background:#e72c37;box-shadow:0 2px 5px #0009;transform:rotate(var(--car-heading,0deg));transition:transform .18s ease-out}
+.user-car::before{content:"";position:absolute;left:2px;right:2px;top:5px;height:7px;border-radius:3px 3px 1px 1px;background:#263845}
+.user-car::after{content:"";position:absolute;left:2px;right:2px;bottom:4px;height:4px;border-radius:1px 1px 2px 2px;background:#68141d}
+
+#map{background:#adc19d}
+#map .leaflet-tile-pane{filter:saturate(1.32) brightness(.84) contrast(1.07)}
+.map-controls .map-label{color:#ffabbc;text-shadow:0 1px 1px #2c1111}
+.map-controls #search-open .map-label,.map-controls button[aria-pressed="true"] .map-label{color:#681c3b;text-shadow:none}
+.map-controls .report-dock #report .map-label,.map-controls .report-dock .crash .map-label{background:#351818;border-radius:3px;padding:1px 2px}
+header .actions button,header .actions a,.map-toolbar button{color:#ffabbc}
+.user-car{left:6px;top:2px;width:20px;height:34px;border-radius:8px 8px 7px 7px;background:linear-gradient(90deg,#ae1725,#ff4a4b 43%,#c21a2d);box-shadow:0 2px 6px #170a0bc9}
+.user-car::before{top:6px;height:8px;background:#263c4a}
+.user-car::after{bottom:5px;height:6px;background:#63232b}
+
+#map{background:#1c202a;color-scheme:dark}
+#map .leaflet-tile-pane{filter:none}
+#map .radar-night-raster{filter:grayscale(.85) invert(.91) sepia(.17) hue-rotate(165deg) contrast(1.06)}
+#map .leaflet-control-attribution,#map .leaflet-control-zoom a{background:#252b37ed;color:#e4eafb;border-color:#515969}
+#map .leaflet-control-attribution a{color:#e4eafb}
+
+#map.view-3d .leaflet-marker-pane,#map.view-3d .leaflet-overlay-pane,#map.view-3d .leaflet-popup-pane{visibility:hidden}
+.radar-3d-user{width:32px;height:38px;pointer-events:none}
+
+.user-position-label{position:absolute;left:50%;top:41px;transform:translateX(-50%);padding:3px 7px;border:1px solid #f0b6c7;border-radius:8px;background:#401a2ce8;color:#fff4f7;font:700 11px/1.2 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 7px #0006}
+
+.map-view-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.map-view-actions #locate{background:#d487a6;color:#2f1422;border-color:#ffbcd2}
+@media(max-width:760px){.map-toolbar{gap:5px}.map-view-actions{gap:4px}.map-view-actions .secondary{padding:5px 7px;font-size:12px}}
+
+#navigation-card{position:absolute;z-index:535;bottom:24px;left:10px;right:65px;margin:0;padding:10px;border:1px solid #93627c;border-radius:14px;background:#301b2aed;color:#fff2f7;box-shadow:0 3px 14px #0007}
+#navigation-card[hidden]{display:none}
+#navigation-card strong,#navigation-card small{display:block;overflow-wrap:anywhere}
+#navigation-card small{color:#f0c9dc;margin-top:4px}
+#navigation-card button{margin-top:8px;border:1px solid #ffc1da;border-radius:9px;background:#efadc9;color:#321528;padding:8px 11px;font:700 14px system-ui;cursor:pointer}
+#navigation-card button[hidden]{display:none}
+.map-stage:has(#navigation-card:not([hidden])) #alarm{top:62px;bottom:auto}
+body.is-navigating{overflow:hidden;overscroll-behavior:none}
+.is-navigating .map-wrap{
+  position:fixed;inset:0;z-index:600;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  width:100%;border:0;border-radius:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)
+}
+.is-navigating .map-stage{display:grid;grid-template:min-content minmax(0,1fr) / minmax(0,1fr)}
+.is-navigating #navigation-card{
+  position:static;grid-area:1 / 1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;
+  padding:7px 10px;margin:0;border:0;border-bottom:1px solid #93627c;border-radius:0;box-shadow:none;background:#351c2c
+}
+.is-navigating #navigation-card strong{font-size:clamp(1rem,4.4vw,1.3rem);line-height:1.2}
+#navigation-maneuver{display:none}
+.is-navigating #navigation-maneuver:not(:empty){display:block;font:700 25px/1 system-ui;color:#ffc1da}
+#navigation-road{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;color:#f0c9dc}
+#navigation-road:empty{display:none}
+.is-navigating #navigation-detail{font:600 13px/1.2 system-ui;margin-top:3px}
+.is-navigating #navigation-stop{margin:0;min-height:44px;padding:6px 9px}
+.is-navigating #map,.is-navigating .map-controls,.is-navigating #alarm,.is-navigating #map-feedback{grid-area:2 / 1}
+.is-navigating #map{height:100%;min-height:0}
+.is-navigating .map-stage #alarm{top:auto;bottom:22px}
+.is-navigating #map-feedback{top:84px}
+.is-navigating .user-position-label{display:none}
+@media(max-height:420px){
+  .is-navigating .map-controls,.is-navigating .report-dock{flex-direction:row}
+  .is-navigating .map-stage #alarm{bottom:14px}
+}
+
+#map3d{position:absolute;inset:0;z-index:400;background:#1c202a}
+#map3d[hidden]{display:none}
+#map3d.rk-loading{opacity:0;pointer-events:none}
+.is-navigating #map3d{grid-area:2 / 1}
+#map3d .maplibregl-ctrl-attrib{font-size:10px}
+#navigation-hazards{display:block;margin-top:4px;font:700 13px/1.25 system-ui;color:#ffb3c4;overflow-wrap:anywhere}
+#navigation-hazards:empty{display:none}
+#navigation-hazards[data-clear="true"]{color:#b9f3c9}
+.map-controls #view3d .map-icon{font-size:15px;font-weight:800;letter-spacing:-.5px}
+
+#drive-mode{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;padding-bottom:max(86px,env(safe-area-inset-bottom))!important;
+  padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));background:transparent;color:#fff;text-align:center;
+  --dm:#19d48b;--dm-line:#0b5d3a;--dm-glow:#19d48b66;text-shadow:0 2px 6px #000,0 0 14px #000c}
+#drive-mode[hidden]{display:none}
+#drive-mode[data-state="radar"]{--dm:#d2042d;--dm-line:#19d48b;--dm-glow:#d2042daa}
+#drive-mode[data-state="other"]{--dm:#ffb21e;--dm-line:#7a4a00;--dm-glow:#ffb21e77}
+.dm-arrow{width:min(30vw,128px);height:auto;overflow:visible;filter:drop-shadow(0 0 18px var(--dm-glow)) drop-shadow(0 4px 6px #000a)}
+.dm-shape{fill:var(--dm);stroke:var(--dm-line);stroke-width:9;stroke-linejoin:round}
+.dm-wave{fill:none;stroke:var(--dm);stroke-linecap:round;opacity:.35}
+#drive-mode[data-state="radar"] .dm-wave{opacity:1;animation:dm-wave 1.4s ease-in-out infinite}
+#drive-mode[data-state="radar"] .dm-w2{animation-delay:.15s}
+#drive-mode[data-state="radar"] .dm-w3{animation-delay:.3s}
+#drive-mode[data-state="radar"] .dm-w4{animation-delay:.45s}
+#drive-mode[data-state="radar"] .dm-w5{animation-delay:.6s}
+#drive-mode[data-state="radar"] .dm-shape{animation:dm-pulse .8s ease-in-out infinite;transform-origin:100px 230px}
+@keyframes dm-pulse{50%{transform:scale(1.05)}}
+@keyframes dm-wave{0%,100%{opacity:.35}40%{opacity:1}}
+#dm-title{font:900 clamp(18px,5vw,24px)/1.1 system-ui,sans-serif;letter-spacing:-.02em;color:var(--dm)}
+#dm-distance{font:800 clamp(28px,8vw,40px)/1 system-ui,sans-serif}
+#dm-distance:empty{display:none}
+#dm-speed{font:800 18px/1 system-ui,sans-serif;padding:7px 12px;border:2px solid #fff;border-radius:999px;min-width:70px;background:#000a;margin-top:4px}
+#dm-speed small{font:700 12px system-ui;opacity:.8;margin-left:4px}
+#dm-note{font:600 11px system-ui;opacity:.8;max-width:300px}
+#dm-test{position:absolute;top:max(14px,env(safe-area-inset-top));left:14px;border:1px solid #fff8;border-radius:12px;background:#000a;color:#fff;font:700 15px system-ui;padding:10px 14px;cursor:pointer;text-shadow:none}
+#dm-test[disabled]{opacity:.5}
+#dm-exit{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;border:1px solid #fff8;border-radius:12px;background:#000a;color:#fff;
+  font:700 16px system-ui;padding:10px 16px;cursor:pointer;text-shadow:none}
+@media (prefers-reduced-motion:reduce){#drive-mode .dm-shape,#drive-mode .dm-wave{animation:none!important}}
+body.drive-on{overflow:hidden}
+body.drive-on .map-wrap{position:fixed!important;inset:0;z-index:2990;border:0!important;border-radius:0!important;margin:0}
+body.drive-on #map{height:100dvh!important;height:100vh}
+body.drive-on #map{height:100dvh!important}
+body.drive-on header,body.drive-on .map-toolbar,body.drive-on .map-controls,body.drive-on #alarm,body.drive-on #speed-bubble,
+body.drive-on #map-feedback,body.drive-on .leaflet-control-container,body.drive-on #map3d .maplibregl-ctrl-bottom-left,
+body.drive-on #navigation-card,body.drive-on .fixed-camera-credit{display:none!important}
+body.drive-on .map-stage{display:block!important}
+
+/* ===== Tema e gjallë (v54) ===== */
+:root{--bg:#07070a;--surface:#15151b;--line:#33333d;--text:#f7f7fa;--muted:#c4c4ce;--mint:#d2042d;--amber:#ffb21e}
+body{background:radial-gradient(1100px 520px at 85% -8%,#3d0512 0%,transparent 62%),#07070a;color:#f7f7fa}
+header,.map-toolbar,.panel{background:#15151b;border-color:#33333d}
+.map-wrap{background:#15151b;border-color:#33333d}
+.actions button,.actions a,.secondary,.controls #start,#start,.map-controls .map-round,#kind-filter{background:#1f1f27;border-color:#45454f;color:#f7f7fa}
+header .actions button,header .actions a,.map-toolbar button{color:#ff8a9a}
+.map-controls #search-open,button[aria-pressed="true"],.map-controls .map-round[aria-pressed="true"]{background:#d2042d;color:#ffffff;border-color:#ff8a9a}
+.map-controls .map-label{color:#d6e8ff;text-shadow:0 1px 2px #000}
+.map-controls .map-round[aria-pressed="true"] .map-label,.map-controls #search-open .map-label{color:#ffffff;text-shadow:none}
+.hero{background:linear-gradient(115deg,#e0123c 0%,#d2042d 50%,#8a0019 100%);color:#fff}
+.hero h1{color:#fff;text-shadow:0 2px 18px #8a0b2055}
+.hero p{color:#fff;opacity:.95}
+#report:disabled,.report-dock #report,.report-dock #report:disabled{background:#d2042d;color:#fff}
+#alarm{background:#d2042df2;border-color:#ff7f95;color:#fff}
+#map-feedback{background:#15151bf2;border-color:#45454f;color:#f7f7fa}
+.search-sheet{background:#15151b;border-color:#45454f;color:#f7f7fa}
+.search-form input{background:#07070a;border-color:#45454f;color:#f7f7fa}
+.search-sheet button{background:#1f1f27;border-color:#45454f;color:#f7f7fa}
+.search-sheet a{color:#ff8a9a}
+#navigation-card{background:#15151bee;border-color:#45454f;color:#fff}
+#navigation-card small{color:#d6d6de}
+#navigation-card button{background:#d2042d;border-color:#ff8a9a;color:#ffffff}
+.is-navigating #navigation-card{background:#15151b;border-bottom-color:#45454f}
+.is-navigating #navigation-maneuver:not(:empty){color:#d2042d}
+#navigation-road{color:#d6d6de}
+#navigation-hazards{color:#ffb21e}
+#navigation-hazards[data-clear="true"]{color:#26e09a}
+/* Shigjeta portokalli në vend të makinës */
+.user-car{left:0;top:0;width:32px;height:38px;border:0;border-radius:0;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ff526f'/%3E%3Cstop offset='1' stop-color='%23d80828'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M20 3 L37 44 L20 35 L3 44 Z' fill='url(%23g)' stroke='%23ffffff' stroke-width='2.6' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;box-shadow:none;filter:drop-shadow(0 3px 4px #000a)}
+.user-car::before,.user-car::after{display:none}
+.user-position-label{display:none}
+/* Kutia e udhëzimit, kaltër e fortë */
+.is-navigating #navigation-card{background:#1c1c24;border-bottom:3px solid #d2042d}
+.is-navigating #navigation-maneuver:not(:empty){color:#d2042d;font-size:30px}
+#navigation-card small,#navigation-road{color:#d6d6de}
+.is-navigating #navigation-hazards{color:#ffe066}
+.is-navigating #navigation-hazards[data-clear="true"]{color:#9dffcf}
+.is-navigating #navigation-card button{background:#d2042d;color:#fff;border-color:#ff8a9a}
+/* Shpejtësia */
+#speed-bubble{position:absolute;z-index:520;right:12px;bottom:34px;width:58px;height:58px;border-radius:50%;background:#0c0c10;border:3px solid #fff;color:#fff;display:grid;place-content:center;text-align:center;box-shadow:0 3px 12px #0009;pointer-events:none}
+#speed-bubble span{font:800 22px/1 system-ui,sans-serif}
+#speed-bubble small{font:700 9px/1.2 system-ui,sans-serif;opacity:.8}
+#speed-bubble[hidden]{display:none}
+.is-navigating #speed-bubble{grid-area:2 / 1}
+.map-stage:has(#navigation-card:not([hidden])) #speed-bubble{bottom:auto;top:214px;right:auto;left:12px}
+.is-navigating #speed-bubble{top:auto!important;left:auto!important;right:12px!important;bottom:44px!important}
+#map3d{background:#1e2330}
+.map-view-actions #locate{background:#d2042d;color:#ffffff;border-color:#ff8a9a}
+.map-view-actions button{color:#ff8a9a}
+/* Atribuimi mbetet (e kërkon licenca), por pa linke që të nxjerrin jashtë app-it */
+.leaflet-control-attribution a,.maplibregl-ctrl-attrib a,.fixed-camera-credit a{pointer-events:none;color:inherit!important;text-decoration:none}
+.leaflet-control-attribution svg{display:none!important}
+.leaflet-control-attribution,.maplibregl-ctrl-attrib{font-size:9px!important;opacity:.7}
+#basemap-toggle .map-icon{font-size:17px}
+/* Burimet e hartës: vetëm ikona ⓘ, hapen kur prek ikonën */
+.fixed-camera-credit{display:none!important}
+.maplibregl-ctrl-attrib.maplibregl-compact-show:not(.rk-open) .maplibregl-ctrl-attrib-inner{display:none}
+.maplibregl-ctrl-attrib.maplibregl-compact-show:not(.rk-open){padding:0!important;min-height:24px;background:#fffc}
+.maplibregl-ctrl-attrib.rk-open .maplibregl-ctrl-attrib-inner{font-size:10px;line-height:1.3}
+.leaflet-control-attribution{max-width:60vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#0006!important;color:#fffa!important}
+.count{color:#d2042d}
+</style>
+<link rel="stylesheet" href="/assets/maplibre-gl.css">
+<style id="rk-blue">
+:root{--mint:#0a84ff}
+body{background:radial-gradient(1100px 520px at 85% -8%,#06264a 0%,transparent 62%),#07070a}
+header .actions button,header .actions a,.map-toolbar button,.search-sheet a,.map-view-actions button{color:#6cc4ff}
+.map-controls #search-open,button[aria-pressed="true"],.map-controls .map-round[aria-pressed="true"]{background:#0a84ff;color:#fff;border-color:#6cc4ff}
+.hero{background:linear-gradient(115deg,#1a9bff 0%,#0a84ff 50%,#00468c 100%)}
+.hero h1{text-shadow:0 2px 18px #00305f55}
+#report:disabled,.report-dock #report,.report-dock #report:disabled{background:#0a84ff;color:#fff}
+.report-dock #report .map-label{background:#06315c}
+#navigation-card button,.is-navigating #navigation-card button,.map-view-actions #locate{background:#0a84ff;border-color:#6cc4ff;color:#fff}
+.is-navigating #navigation-card{border-bottom-color:#0a84ff}
+.is-navigating #navigation-maneuver:not(:empty){color:#4db8ff}
+.count{color:#4db8ff}
+#alarm{background:#d2042df2;border-color:#ff7f95;color:#fff}
+.hero{display:none!important}
+#drive-mode[data-state="clear"]{--dm:#0a84ff;--dm-line:#d6ecff;--dm-glow:#0a84ff66}
+#drive-mode[data-state="radar"]{--dm:#d2042d;--dm-line:#4db8ff;--dm-glow:#d2042daa}
+</style>
+<style id="rk-crash-blue">.crash,.report-dock .crash,.map-controls .report-dock .crash{background:#0a84ff!important;color:#fff}.crash .map-label,.map-controls .report-dock .crash .map-label{background:#06315c!important}</style>
+<style>#country,#europe{display:none!important}</style>
+<style id="rk-v92">
+/* no side panels: GPS starts by itself, reports always for all areas; Test alert and Auto-detection are in Settings */
+.sidebar{display:none!important}
+.layout{grid-template-columns:1fr!important}
+@media (min-width:821px){#map{height:calc(100vh - 150px)!important;min-height:520px}}
+/* phones: the map is the whole screen, nothing scrolls */
+@media (max-width:820px){
+  html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+  body{position:fixed;inset:0;width:100%;touch-action:manipulation}
+  main{padding:0!important;max-width:none!important}
+  header{position:fixed;top:0;left:0;right:auto;z-index:620;margin:0!important;padding:calc(env(safe-area-inset-top) + 10px) 0 0 10px!important;background:none!important;border:0!important;box-shadow:none!important;pointer-events:none}
+  header .brand,header #share{display:none!important}
+  header .actions{pointer-events:auto}
+  header #rk-gear{width:44px;height:44px;border-radius:14px;box-shadow:0 2px 9px #0006;background:#15151bee!important}
+  .layout{display:block!important}
+  .sidebar,.hero,.map-toolbar>span,main>p{display:none!important}
+  .map-wrap{position:fixed!important;inset:0;border:0!important;border-radius:0!important;margin:0!important;width:100%}
+  .map-toolbar{position:absolute;z-index:620;right:12px;left:auto;bottom:calc(env(safe-area-inset-bottom) + 30px);padding:0!important;background:none!important;border:0!important}
+  .map-toolbar #locate{width:56px;height:56px;min-width:0;border-radius:50%;padding:0;font-size:0!important;box-shadow:0 3px 10px #0007;display:grid;place-items:center}
+  .map-toolbar #locate::before{content:'';width:22px;height:22px;border:3px solid #fff;border-radius:50%;box-shadow:inset 0 0 0 4px #0a84ff,inset 0 0 0 8px #fff}
+  #map3d .maplibregl-ctrl-bottom-left{bottom:calc(env(safe-area-inset-bottom) + 104px)!important;left:4px}
+  .leaflet-bottom.leaflet-left,.leaflet-top.leaflet-left{top:auto!important;bottom:calc(env(safe-area-inset-bottom) + 104px)!important}
+  #map{height:100vh!important;height:100dvh!important;min-height:0!important}
+  .map-controls{top:calc(env(safe-area-inset-top) + 10px)!important}
+  #speed-bubble{bottom:calc(env(safe-area-inset-bottom) + 30px)!important;left:12px!important;right:auto!important}
+  #alarm{top:calc(env(safe-area-inset-top) + 62px)!important;bottom:auto!important;left:8px;right:64px}
+  #map-feedback{top:calc(env(safe-area-inset-top) + 62px)!important}
+  #navigation-card{bottom:calc(env(safe-area-inset-bottom) + 80px)!important}
+  .is-navigating .map-toolbar{display:none}
+}
+/* smooth car on the normal map */
+.leaflet-marker-icon.user-car-icon{transition:none!important}
+.user-car{transition:none!important}
+.radar-3d-user .user-car{transform:none!important}
+body.drive-on .radar-3d-user .user-car{transform:scale(1.12)!important}
+.rk-zooming .leaflet-marker-icon.user-car-icon,.leaflet-zoom-anim .leaflet-marker-icon.user-car-icon{transition:none!important}
+/* drive screen: map with one car, info at the bottom, buttons stay */
+#drive-mode{pointer-events:none;justify-content:flex-end;padding:0!important;background:none!important;text-shadow:none}
+#drive-mode .dm-arrow,#dm-note,#dm-test,#dm-title:empty{display:none!important}
+#dm-banner{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);margin:0 auto;max-width:460px;display:flex;align-items:center;justify-content:center;gap:12px;
+  padding:12px 16px;border-radius:16px;background:#0d0d12e6;border:2px solid var(--dm);box-shadow:0 4px 18px #0009;pointer-events:none}
+#drive-mode[data-state="clear"] #dm-banner{padding:8px 14px}
+#drive-mode[data-state="clear"] #dm-title{font-size:17px;color:#6cc4ff}
+#drive-mode[data-state="radar"] #dm-banner{background:#d2042d;border-color:#fff;animation:dm-pulse .8s ease-in-out infinite}
+#drive-mode[data-state="other"] #dm-banner{background:#ffb21e;border-color:#fff}
+#drive-mode[data-state="radar"] #dm-title,#drive-mode[data-state="other"] #dm-title,#drive-mode[data-state="radar"] #dm-distance,#drive-mode[data-state="other"] #dm-distance{color:#fff}
+#drive-mode[data-state="other"] #dm-title,#drive-mode[data-state="other"] #dm-distance{color:#1a1000}
+#dm-title{font:900 20px/1.1 system-ui,sans-serif}
+#dm-distance{font:800 26px/1 system-ui,sans-serif}
+#dm-speed{position:absolute;left:12px;bottom:calc(env(safe-area-inset-bottom) + 18px);margin:0;width:58px;height:58px;min-width:0;padding:0;border-radius:50%;border:3px solid #fff;background:#0c0c10;
+  display:grid;place-content:center;text-align:center;pointer-events:none;box-shadow:0 3px 12px #0009}
+#dm-speed span{font:800 21px/1 system-ui}#dm-speed small{display:block;margin:0;font:700 9px/1.2 system-ui}
+#dm-exit{top:auto!important;bottom:calc(env(safe-area-inset-bottom) + 24px);right:12px;pointer-events:auto;background:#15151bee!important;padding:12px 18px!important;border-radius:14px!important}
+#dm-center{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 24px);pointer-events:auto;border:0;border-radius:14px;background:#0a84ff;color:#fff;
+  font:700 15px system-ui;padding:12px 16px;box-shadow:0 3px 12px #0008}
+#dm-center[hidden]{display:none}
+body.drive-on .map-controls{display:flex!important;top:calc(env(safe-area-inset-top) + 10px)!important;z-index:3001}
+body.drive-on #view3d,body.drive-on #drive-open{display:none!important}
+body.drive-on #alarm{display:none!important}
+body.drive-on #alarm:has(#alarm-sound:not([hidden])){display:flex!important;z-index:3002;top:calc(env(safe-area-inset-top) + 10px)!important;left:8px;right:64px}
+body.drive-on.is-navigating #navigation-card{display:grid!important;position:fixed!important;top:0!important;bottom:auto!important;height:auto!important;left:0;right:0;z-index:3003;padding-top:calc(env(safe-area-inset-top) + 8px)!important}
+body.drive-on.is-navigating .map-controls{top:calc(env(safe-area-inset-top) + 96px)!important}
+body.drive-on .radar-3d-user .user-car{transform:scale(1.2)}
+body.drive-on #map3d .maplibregl-ctrl-bottom-left{display:none}
+</style>
+<style>
+#rk-corr{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 12px);z-index:640;max-width:calc(100% - 150px);
+  padding:9px 14px;border-radius:14px;background:#ffb21e;color:#1a1000;font:800 14px/1.25 system-ui,sans-serif;text-align:center;box-shadow:0 3px 12px #0008}
+#rk-corr[data-over="true"]{background:#d2042d;color:#fff}
+#rk-corr[hidden]{display:none}
+</style>
+<style>
+#rk-limit{position:fixed;z-index:950;left:80px;bottom:calc(env(safe-area-inset-bottom) + 34px);width:50px;height:50px;border-radius:50%;background:#fff;border:6px solid #e10600;
+  box-sizing:border-box;display:grid;place-content:center;color:#111;font:900 19px/1 system-ui,sans-serif;box-shadow:0 3px 10px #0008;pointer-events:none}
+#rk-limit[data-big="true"]{font-size:16px;letter-spacing:-.5px}
+#rk-limit[data-none="true"]{border:3px solid #888;background:#fff linear-gradient(135deg,transparent 44%,#222 44%,#222 52%,transparent 52%)}
+#rk-limit[hidden]{display:none}
+body.drive-on #rk-limit{left:78px;bottom:calc(env(safe-area-inset-bottom) + 22px)}
+body.rk-over #rk-limit{animation:rkLimPulse .8s ease-in-out infinite}
+body.rk-over #speed-bubble,body.rk-over #dm-speed{background:#d2042d!important;border-color:#fff!important}
+@keyframes rkLimPulse{50%{transform:scale(1.15)}}
+@media (min-width:821px){#rk-limit{left:auto;right:24px;bottom:24px}}
+</style>
+<style>
+#view3d,#drive-open,#rk-gear{display:none!important}
+#settings-btn .map-icon{font-size:22px}
+@media (max-width:820px){header{display:none!important}}
+</style>
+<style id="rk-v110">
+#basemap-toggle{display:none!important}
+.map-controls .map-round,.map-controls .report-dock button,.map-controls .report-dock #report,.map-controls #settings-btn,.map-controls .report-dock .crash{background:#0a84ff!important;border:1px solid #6cc4ff!important;color:#fff!important}
+.map-controls .map-label,.map-controls .report-dock #report .map-label,.map-controls .report-dock .crash .map-label{color:#fff!important;background:none!important;padding:0!important;text-shadow:none!important}
+.map-controls #fixed[aria-pressed="false"]{opacity:.5}
+.map-toolbar #locate,.map-view-actions #locate{width:56px!important;height:56px!important;border-radius:16px!important;background:#0a84ff!important;border:1px solid #6cc4ff!important;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0!important;font-size:0!important;box-shadow:0 3px 10px #0007}
+.map-toolbar #locate::before{content:''!important;width:22px!important;height:22px!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 3 3 10.5l7.5 3 3 7.5z' fill='%23fff'/%3E%3C/svg%3E") center/contain no-repeat}
+.map-toolbar #locate::after{content:'Location';font-size:10px;font-weight:750;line-height:1;color:#fff}
+</style>
+<style id="rk-v112">
+.map-toolbar #locate,.map-view-actions #locate{width:44px!important;height:44px!important;border-radius:14px!important;gap:2px}
+.map-toolbar #locate::before{width:18px!important;height:18px!important}
+.map-toolbar #locate::after{font-size:9px}
+</style>
+<style id="rk-v115">
+#navigation-card{position:relative}
+#navigation-close{position:absolute;top:8px;right:8px;width:34px;height:34px;min-height:0;padding:0;border-radius:50%;border:1px solid #ffffff30;background:#2a2c36!important;color:#fff;font-size:16px;line-height:1;display:grid;place-items:center;z-index:2}
+.is-navigating #navigation-close{display:none}
+</style>
+<link rel="stylesheet" href="/nearby.css?v=130">
+<link rel="stylesheet" href="/map-provider.css?v=130">
+<link rel="stylesheet" href="/noow-red.css?v=130">
+</head>
+<body><main>
+<header>
+  <div class="brand"><img src="/icon-berry.png" alt="">NooW</div>
+  <div class="actions"><button id="share" type="button">Share</button></div>
+</header>
+<div class="hero"><div><h1>What’s on the road?</h1><p>Speed cameras, crashes and closures reported by drivers across Europe.</p></div></div>
+<div class="layout">
+  <section class="map-wrap" aria-label="Harta">
+    <div class="map-toolbar"><span>Live map</span><div class="map-view-actions">
+      <button id="country" class="secondary" type="button" hidden>Kosovo</button>
+      <button id="europe" class="secondary" type="button" hidden>Europe</button>
+      
+    </div></div>
+    <div class="map-stage">
+      <div id="alarm" hidden><span class="alert-arrows" aria-hidden="true"><svg viewBox="0 0 110 140" width="78" height="100" aria-hidden="true"><path fill="#ff2335" d="M55 8 L67.0 20 V25 L55 13 L43.0 25 V20 Z"/><path fill="#ff2335" d="M55 18 L74.0 37 V44 L55 25 L36.0 44 V37 Z"/><path fill="#ff2335" d="M55 31 L82.0 58 V67 L55 40 L28.0 67 V58 Z"/><path fill="#ff2335" d="M55 47 L91.0 83 V94 L55 58 L19.0 94 V83 Z"/><path fill="#ff2335" d="M55 66 L102.0 113 V127 L55 80 L8.0 127 V113 Z"/></svg></span><span id="alarm-message" aria-live="polite"></span><button id="alarm-map" type="button">Show on map</button><button id="alarm-sound" type="button" hidden>Enable sound</button></div>
+
+      <div id="map" aria-label="Map"></div>
+      <div id="map3d" hidden></div>
+      <p id="noow-map-health" role="status" hidden>Map data unavailable. Check your connection.</p>
+      <div id="noow-zoom" role="group" aria-label="Map zoom">
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+        <button id="zoom-out" type="button" aria-label="Zoom out">−</button><button id="locate" class="secondary" type="button">Location</button><button id="noow-screen-toggle" type="button" aria-label="Radar screen">⇅</button>
+      </div>
+      <div id="drive-mode" hidden data-state="clear" role="status" aria-live="assertive">
+        <button id="dm-exit" type="button">Exit</button>
+        <button id="dm-test" type="button">Test alert</button>
+        <svg class="dm-arrow" viewBox="0 0 200 300" aria-hidden="true">
+  <path class="dm-wave dm-w1" style="stroke-width:10" d="M25.0 148 Q100 109.0 175.0 148" />
+  <path class="dm-wave dm-w2" style="stroke-width:9" d="M38.0 118 Q100 85.8 162.0 118" />
+  <path class="dm-wave dm-w3" style="stroke-width:8" d="M51.0 92 Q100 66.5 149.0 92" />
+  <path class="dm-wave dm-w4" style="stroke-width:7" d="M63.0 70 Q100 50.8 137.0 70" />
+  <path class="dm-wave dm-w5" style="stroke-width:6" d="M74.0 52 Q100 38.5 126.0 52" />
+  <path class="dm-shape" d="M100 160 L168 290 L100 254 L32 290 Z" />
+</svg>
+        <div id="dm-banner"><span class="noow-alert-stack" aria-hidden="true"><svg viewBox="0 0 110 140" width="78" height="100" aria-hidden="true"><path fill="#ff2335" d="M55 8 L67.0 20 V25 L55 13 L43.0 25 V20 Z"/><path fill="#ff2335" d="M55 18 L74.0 37 V44 L55 25 L36.0 44 V37 Z"/><path fill="#ff2335" d="M55 31 L82.0 58 V67 L55 40 L28.0 67 V58 Z"/><path fill="#ff2335" d="M55 47 L91.0 83 V94 L55 58 L19.0 94 V83 Z"/><path fill="#ff2335" d="M55 66 L102.0 113 V127 L55 80 L8.0 127 V113 Z"/></svg></span><div id="dm-title">Road clear</div><div id="dm-distance"></div></div>
+        <button id="dm-center" type="button" hidden>◎ Re-center</button>
+        <div id="dm-speed"><span>0</span><small>km/h</small></div>
+        <p id="dm-note">Keep the screen on. The alarm also sounds.</p>
+      </div>
+      <div id="speed-bubble" hidden aria-label="km/h"><span>0</span><small>km/h</small></div>
+      <div class="map-controls" role="group" aria-label="Map controls">
+        <button id="settings-btn" class="map-round" type="button" title="Settings" aria-label="Settings" onclick="window.RK_OPEN_SETTINGS && window.RK_OPEN_SETTINGS()"><span class="map-icon" aria-hidden="true">⚙︎</span><span class="map-label" aria-hidden="true">Settings</span></button>
+        <button id="view3d" class="map-round" type="button" title="Live 3D map" aria-label="Live 3D map" aria-pressed="false"><span class="map-icon" aria-hidden="true">3D</span><span class="map-label" aria-hidden="true">Map</span></button>
+        <button id="basemap-toggle" class="map-round" type="button" hidden aria-label="Switch map view"><span class="map-icon" aria-hidden="true">🛰</span><span class="map-label" aria-hidden="true">Satellite</span></button>
+        <button id="drive-open" class="map-round" type="button" title="Radar screen" aria-label="Radar screen" aria-pressed="false"><span class="map-icon" aria-hidden="true">▲</span><span class="map-label" aria-hidden="true">Screen</span></button>
+        <button id="fixed" class="map-round" type="button" title="Fixed cameras" aria-label="Fixed cameras" aria-pressed="false"><span class="camera-glyph" aria-hidden="true"></span><span class="map-label" aria-hidden="true">Camera</span></button>
+      <div class="report-dock" aria-label="Report from GPS">
+        <button id="report" data-kind="radar" type="button" aria-label="Report a speed camera" aria-disabled="true"><span class="report-symbol" aria-hidden="true"></span><span class="map-label" aria-hidden="true">Radar</span></button>
+        <button class="crash" data-kind="crash" type="button" aria-label="Report a crash" aria-disabled="true"><span class="category-icon" aria-hidden="true">✦</span><span class="map-label" aria-hidden="true">Crash</span></button>
+        <button id="noow-parking" class="map-round" type="button" aria-pressed="false" aria-label="Parking"><span class="map-icon" aria-hidden="true">P</span><span class="map-label">Parking</span></button>
+        <button id="noow-deals" class="map-round" type="button" aria-pressed="false" aria-label="Deals"><span class="map-icon" aria-hidden="true">%</span><span class="map-label">Deals</span></button>
+        <button id="search-open" type="button" class="map-round" aria-label="Find an address or place"><span class="map-icon" aria-hidden="true">⌕</span><span class="map-label" aria-hidden="true">Search</span></button>
+      </div>
+      </div>
+      <section id="navigation-card" aria-label="Start navigation" hidden>
+        <span id="navigation-maneuver" aria-hidden="true"></span>
+        <div>
+          <strong id="navigation-instruction" aria-live="polite"></strong>
+          <div id="navigation-road"></div>
+          <small id="navigation-detail"></small>
+          <small id="navigation-hazards" aria-live="polite"></small>
+        </div>
+        <button id="navigation-start" type="button">Start navigation</button>
+        <button id="navigation-stop" type="button" aria-label="Stop navigation" hidden>Stop</button>
+        <button id="navigation-close" type="button" aria-label="Close route">✕</button>
+      </section>
+      <small id="fixed-status" class="sr-only" role="status"></small><p id="map-feedback" role="status" hidden></p>
+    </div>
+    <p class="fixed-camera-credit">© OpenStreetMap contributors · ODbL · Search by Esri and GeoNames</p>
+  </section>
+  <div class="sidebar">
+    <section class="panel drive">
+      <h2>GPS and reporting</h2>
+      <p id="status" role="status">Enable GPS to get alerts along your route.</p>
+      <div class="drive-tools"><button id="audio-test" type="button" class="secondary">Test alert</button><button id="smart-toggle" type="button" class="secondary" aria-pressed="true">Auto-detection: On</button></div><p class="smart-note" style="margin:8px 0 0;font-size:13px;opacity:.8">When several drivers brake hard or stop in a queue at the same place, the app warns about a possible speed trap or police check. Only the anonymous location of the braking or stop is sent.</p>
+
+    </section>
+    <section class="panel reports">
+      <div class="title-row"><h2>Active reports</h2><span class="count" id="count"></span></div>
+      <div class="filters" aria-label="Filter reports"><button id="all" type="button" class="secondary" aria-pressed="true">All areas</button><button id="near" type="button" class="secondary" aria-pressed="false">Near me</button></div><select id="kind-filter" aria-label="Report type"><option value="">All types</option><option value="radar">Radar</option><option value="crash">Crash</option><option value="closure">Road closed</option><option value="hazard">Hazard</option><option value="suspect">Possible speed trap</option><option value="police">Possible police check</option></select><p id="empty" class="empty">Loading reports…</p>
+      <ul id="report-list"></ul>
+    </section>
+  </div>
+</div>
+<dialog id="address-search" class="search-sheet" aria-labelledby="search-heading">
+<h2 id="search-heading">Find an address or place</h2>
+<form id="search-form" class="search-form"><input id="address-query" type="search" aria-label="Find an address or place" placeholder="Street and city" required minlength="3" maxlength="150"><button id="search-submit" type="submit">Search</button></form>
+<p id="search-status" role="status"></p>
+<ul id="search-results"></ul>
+<div class="search-actions"><button id="search-route" type="button" hidden>Show route</button><button id="search-clear" type="button" hidden>Clear route</button><form method="dialog"><button>Close</button></form></div>
+<p><a id="search-external" href="https://www.openstreetmap.org/" target="_blank" rel="noopener" hidden>Search in OpenStreetMap</a></p>
+</dialog>
+<p id="share-feedback" role="status" hidden></p>
+</main>
+<script src="/assets/leaflet.js"></script>
+<script src="/assets/maplibre-gl.js"></script>
+<script src="/assets/leaflet-maplibre-gl.js"></script>
+<script src="/map-provider.js?v=130"></script>
+<script type="module">
+let threeD = false
+let threeCar
+let threePopup
+let threeReady = false
+const threeStatus = {"notReady": "3D is not ready on this device.", "camera": "Fixed camera", "destination": "Destination"}
+function update3D() {
+  syncMap3d()
+  if (!threeD || !vectorMap) return
+  const pins = []
+  function addPin(layer, color, label, coordinates = false) {
+    const {lat,lng} = layer.getLatLng()
+    pins.push({
+      type:'Feature', geometry:{type:'Point',coordinates:[lng,lat]},
+      properties:{color,label:coordinates ? label+' · '+lat.toFixed(5)+', '+lng.toFixed(5) : label}
+    })
+  }
+  fixedLayer?.eachLayer(layer => addPin(layer,'#b64624',threeStatus.camera,true))
+  markers?.eachLayer(layer => {
+    const label = layer.getPopup()?.getContent()
+    addPin(layer,layer.options.fillColor || '#ee526b',typeof label === 'string' ? label : 'NooW')
+  })
+  if (destinationPin && map.hasLayer(destinationPin))
+    addPin(destinationPin,'#59a0ed',destination?.label || threeStatus.destination)
+  const features = [...pins]
+  if (routeLine && map.hasLayer(routeLine)) {
+    const coordinates = routeLine.getLatLngs().map(({lat,lng})=>[lng,lat])
+    if (coordinates.length > 1) features.push({type:'Feature',geometry:{type:'LineString',coordinates},properties:{}})
+  }
+  vectorMap.getSource('radar-3d-overlay')?.setData({type:'FeatureCollection',features})
+  if (current && watch !== undefined) {
+    if (!threeCar) {
+      const element = document.createElement('div')
+      element.className = 'radar-3d-user'
+      const car = document.createElement('span')
+      car.className = 'user-car'
+      const label = document.createElement('span')
+      label.className = 'user-position-label'
+      label.textContent = "You are here"
+      element.append(car,label)
+      threeCar = new maplibregl.Marker({element,anchor:'center'})
+        .setLngLat([current.lon,current.lat]).addTo(vectorMap)
+    } else threeCar.setLngLat([current.lon,current.lat])
+    if (Number.isFinite(current.heading)) threeCar.getElement().firstElementChild.style.setProperty('--car-heading',current.heading+'deg')
+  } else {
+    threeCar?.remove()
+    threeCar = undefined
+  }
+}
+function setThreeD(enabled) {
+  if (!threeReady || !vectorMap || enabled === threeD) return
+  threeD = enabled
+  map.getContainer().classList.toggle('view-3d',enabled)
+  for (const id of ['radar-buildings-3d','radar-3d-route','radar-3d-pins'])
+    vectorMap.setLayoutProperty(id,'visibility',enabled ? 'visible' : 'none')
+  vectorMap.setPitch(enabled ? 52 : 0)
+  if (enabled) update3D()
+  else {
+    threeCar?.remove()
+    threeCar = undefined
+    threePopup?.remove()
+    threePopup = undefined
+  }
+}
+function syncMapPerspective() {
+  if (map) setThreeD(false)
+}
+function prepareThreeD() {
+  vectorMap.addSource('radar-3d-overlay',{type:'geojson',data:{type:'FeatureCollection',features:[]}})
+  vectorMap.addLayer({id:'radar-3d-route',type:'line',source:'radar-3d-overlay',
+    layout:{visibility:'none','line-join':'round','line-cap':'round'},filter:['==',['geometry-type'],'LineString'],
+    paint:{'line-color':'#22d3ff','line-width':7}})
+  vectorMap.addLayer({id:'radar-3d-pins',type:'circle',source:'radar-3d-overlay',
+    layout:{visibility:'none'},filter:['==',['geometry-type'],'Point'],
+    paint:{'circle-color':['get','color'],'circle-radius':8,'circle-stroke-color':'#fff4ef','circle-stroke-width':2,'circle-pitch-alignment':'viewport'}})
+  threeReady = true
+  syncMapPerspective()
+}
+let vectorMap
+const streetZoom = 18
+const map = window.L?.map('map',{maxZoom:19,zoomControl:false}).setView(window.RK_LAST || [42.60, 20.90], window.RK_LAST ? 18 : 10)
+map?.on('zoomend',syncMapPerspective)
+if (map) {
+  const raster = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom:19,className:'radar-night-raster',
+    attribution:'© OpenStreetMap'
+  }).addTo(map)
+  let rasterGood=false,rasterErrors=0
+  const health=document.querySelector('#noow-map-health')
+  raster.on('tileload',()=>{rasterGood=true;rasterErrors=0;health.hidden=true})
+  raster.on('tileerror',()=>{
+    rasterErrors++
+    if(rasterErrors>=3&&!rasterGood&&!window.RK_VISIBLE_GL)health.hidden=false
+  })
+  setTimeout(()=>{if(!rasterGood&&!window.RK_VISIBLE_GL)health.hidden=false},12000)
+}
+let threeUpdatePending = false
+map?.on('layeradd layerremove', () => {
+  if (!threeD || threeUpdatePending) return
+  threeUpdatePending = true
+  requestAnimationFrame(() => {threeUpdatePending = false; update3D()})
+})
+map?.on('click', event => {
+  if (!threeD || !threeReady || !event.originalEvent || !vectorMap) return
+  const rect = vectorMap.getCanvas().getBoundingClientRect()
+  const hit = vectorMap.queryRenderedFeatures([
+    event.originalEvent.clientX - rect.left,event.originalEvent.clientY - rect.top
+  ],{layers:['radar-3d-pins']})[0]
+  if (!hit) return
+  threePopup?.remove()
+  threePopup = new maplibregl.Popup({closeButton:true,closeOnClick:false})
+    .setLngLat(hit.geometry.coordinates).setText(hit.properties.label).addTo(vectorMap)
+})
+const searchText = {"search": "Search", "title": "Find an address or place", "placeholder": "Street and city", "go": "Show route", "close": "Close", "searching": "Searching…", "empty": "No results. Try adding the city.", "unavailable": "Online search did not respond.", "routes": "Finding a route…", "routeFail": "No route was returned. The destination is still marked on the map.", "needGps": "Enable location and try Show route again.", "external": "Search in OpenStreetMap", "camera": "Fixed camera", "point": "Coordinates", "clear": "Clear route", "min": "min"}
+const searchDialog = document.querySelector('#address-search')
+const searchForm = document.querySelector('#search-form')
+const searchInput = document.querySelector('#address-query')
+const searchStatus = document.querySelector('#search-status')
+const searchList = document.querySelector('#search-results')
+const searchRoute = document.querySelector('#search-route')
+const searchClear = document.querySelector('#search-clear')
+const searchSubmit = document.querySelector('#search-submit')
+const searchExternal = document.querySelector('#search-external')
+let destination
+let destinationPin
+let routeLine
+const searchCache = new Map()
+document.querySelector('#search-open').onclick = () => {
+  searchDialog.showModal()
+  searchInput.focus()
+}
+function localStreetResults(query) {
+  if (!vectorMap?.loaded()) return []
+  const key = query.toLocaleLowerCase()
+  const labels = vectorMap.queryRenderedFeatures({layers:['highway_name_other','highway_name_motorway']})
+  const found = new Map()
+  for (const feature of labels) {
+    const name = feature.properties?.name
+    if (!name?.toLocaleLowerCase().includes(key) || found.has(name)) continue
+    const coords = feature.geometry.coordinates
+    const line = feature.geometry.type === 'MultiLineString' ? coords[0] : coords
+    const point = feature.geometry.type === 'Point' ? coords : line?.[Math.floor(line.length/2)]
+    if (Number.isFinite(point?.[0]) && Number.isFinite(point?.[1]))
+      found.set(name,{label:name,lat:point[1],lon:point[0]})
+  }
+  return [...found.values()].slice(0,6)
+}
+function chooseDestination(item) {
+  clearNavigation()
+  destination = item
+  routeLine?.remove()
+  destinationPin?.remove()
+  searchStatus.textContent = item.label
+  searchRoute.hidden = !map
+  searchClear.hidden = !map
+  if (!map) return
+  setFollowing(false)
+  const text = document.createElement('span')
+  text.textContent = item.label
+  destinationPin = L.marker([item.lat,item.lon]).addTo(map).bindPopup(text)
+  map.setView([item.lat,item.lon],16)
+  destinationPin.openPopup()
+  searchList.replaceChildren()
+  searchRoute.focus()
+  setTimeout(() => searchRoute.click(), 0)
+}
+async function findPlaces(query) {
+  const encoded = encodeURIComponent(query)
+  async function readPlaces(url) {
+    const response = await fetch(url, {signal:AbortSignal.timeout(8000)})
+    if (!response.ok) throw Error()
+    return response.json()
+  }
+  let responded = false
+  try {
+    return await Promise.any([
+      readPlaces('/geocode?q='+encoded),
+      readPlaces('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&maxLocations=6&singleLine='+encoded).then(data =>
+        data.candidates.map(item => ({label:item.address,lat:item.location.y,lon:item.location.x})))
+    ].map(async request => {
+      const results = (await request).filter(item => item.label && Number.isFinite(item.lat) && Number.isFinite(item.lon))
+      responded = true
+      if (!results.length) throw Error()
+      return results
+    }))
+  } catch {
+    try {
+      const data = await readPlaces('https://geocoding-api.open-meteo.com/v1/search?count=6&name='+encoded)
+      return (data.results || []).map(item => ({
+        label:[...new Set([item.name,item.admin1,item.country].filter(Boolean))].join(', '),
+        lat:item.latitude,lon:item.longitude
+      }))
+    } catch (error) {
+      if (responded) return []
+      throw error
+    }
+  }
+}
+searchForm.onsubmit = async event => {
+  event.preventDefault()
+  const query = searchInput.value.trim()
+  if (query.length < 3 || searchSubmit.disabled) return
+  searchList.replaceChildren()
+  searchSubmit.disabled = true
+  searchStatus.textContent = searchText.searching
+  searchExternal.hidden = true
+  let places = []
+  try {
+    places = searchCache.get(query) || localStreetResults(query)
+    if (!places.length) {
+      places = await findPlaces(query)
+      if (searchCache.size >= 40) searchCache.delete(searchCache.keys().next().value)
+      searchCache.set(query,places)
+    }
+    searchStatus.textContent = places.length ? '' : searchText.empty
+    for (const item of places) {
+      const li = document.createElement('li')
+      const option = document.createElement('button')
+      option.type = 'button'
+      option.textContent = item.label
+      option.onclick = () => chooseDestination(item)
+      li.append(option)
+      searchList.append(li)
+    }
+  } catch { searchStatus.textContent = searchText.unavailable }
+  finally {
+    searchExternal.href = 'https://www.openstreetmap.org/search?query='+encodeURIComponent(query)
+    searchExternal.hidden = places.length > 0
+    searchSubmit.disabled = false
+  }
+}
+const navText = {"start": "Start navigation", "stop": "Stop navigation", "arrival": "You have arrived", "waiting": "Waiting for GPS to start navigation.", "recalculate": "Recalculating the route…", "off": "You are off route. Open Search and choose Show route to recalculate.", "in": "in", "left": "Turn left", "right": "Turn right", "slight left": "Bear left", "slight right": "Bear right", "sharp left": "Sharp left", "sharp right": "Sharp right", "straight": "Continue straight", "uturn": "Make a U-turn", "roundabout": "Enter the roundabout", "exit": "exit", "merge": "Merge onto the road", "end": "Destination", "estimate": "estimated time", "noSteps": "The route is shown, but turn instructions are unavailable."}
+const navCard = document.querySelector('#navigation-card')
+const navInstruction = document.querySelector('#navigation-instruction')
+const navManeuver = document.querySelector('#navigation-maneuver')
+const navRoad = document.querySelector('#navigation-road')
+const navDetail = document.querySelector('#navigation-detail')
+const navStart = document.querySelector('#navigation-start')
+const navStop = document.querySelector('#navigation-stop')
+let navRoute
+let navigating = false
+let navCursor = 0
+function setNavigating(active) {
+  if (navigating === active) return
+  navigating = active
+  document.body.classList.toggle('is-navigating', active)
+  navManeuver.textContent = ''
+  navRoad.textContent = ''
+  map.invalidateSize({pan:false})
+  onNavigatingChange(active)
+}
+function followNavigationPosition(zoom = map.getZoom()) {
+  if (!current || !map) return
+  if (map3dOn && map3dReady) { followMap3d(true); return }
+  const shown = typeof dv !== 'undefined' && dv?.shown ? dv.shown : current
+  const position = map.project(point(shown),zoom)
+  position.y -= Math.round(map.getSize().y * .12)
+  map.setView(map.unproject(position,zoom),zoom,{animate:false})
+}
+function clearNavigation() {
+  setNavigating(false)
+  navRoute = undefined
+  navCard.hidden = true
+  routeHazards = []
+  routeCameras = []
+  routeCameraToken++
+  navProgress = 0
+  if (navHazards) navHazards.textContent = ''
+}
+
+async function requestRoute(origin,target) {
+  const coords = [origin,target].map(({lat,lon})=>lon.toFixed(6)+','+lat.toFixed(6)).join(';')
+  const base = 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'
+  const response = await fetch(base+coords+'?overview=full&geometries=geojson&steps=true',
+    {signal:AbortSignal.timeout(9000)})
+  if (!response.ok) throw Error()
+  const {routes} = await response.json()
+  const route = routes?.[0]
+  if (!route?.geometry?.coordinates || route.geometry.coordinates.length < 2) throw Error()
+  return route
+}
+function saveRoute(route,target) {
+  routeLine?.remove()
+  routeLine = L.polyline(route.geometry.coordinates.map(([lon,lat])=>[lat,lon]),{color:'#22d3ff',weight:7,opacity:.96}).addTo(map)
+  const steps = route.legs?.flatMap(leg=>leg.steps || []) || []
+  const stepPaths = steps.map(step=>(step.geometry?.coordinates || []).map(([lon,lat])=>({lat,lon})))
+  const segments = []
+  let length = 0
+  for (const [stepIndex,path] of stepPaths.entries()) {
+    let stepLength = 0
+    const start = segments.length
+    for (let i=1;i<path.length;i++) {
+      const a=path[i-1],b=path[i],meters=distance(a,b)
+      if (meters < 1) continue
+      segments.push({a,b,meters,stepIndex,progress:length,stepProgress:stepLength})
+      stepLength += meters
+      length += meters
+    }
+    for(let n=start;n<segments.length;n++) segments[n].stepLength=stepLength
+  }
+  navRoute = {target, steps, segments,length,distance:route.distance,duration:route.duration}
+  navCursor = 0
+  navProgress = 0
+  computeRouteHazards()
+  void loadRouteCameras(route.geometry.coordinates)
+  navCard.hidden = false
+  navStart.hidden = navigating
+  navStart.disabled = !segments.length
+  navStop.hidden = !navigating
+  if (!navigating) {
+    navInstruction.textContent = target.label
+    navDetail.textContent = segments.length ? routeSummary(route.distance,route.duration) : navText.noSteps
+  }
+}
+function routeSummary(meters,seconds) {
+  const minutes = Math.max(1,Math.round(seconds/60))
+  const duration = minutes < 60 ? minutes+' min' :
+    Math.floor(minutes/60)+' h'+(minutes%60 ? ' '+minutes%60+' min' : '')
+  return describeDistance(meters)+' · '+duration
+}
+function turnInstruction(step) {
+  const m = step?.maneuver
+  if (!m) return navText.straight
+  if (m.type === 'arrive') return navText.end
+  if (m.type === 'roundabout' || m.type === 'rotary')
+    return navText.roundabout+(m.exit ? ' · '+navText.exit+' '+m.exit : '')
+  if (m.type === 'merge') return navText.merge
+  return navText[m.modifier] || navText.straight
+}
+function closestRouteSegment(position,path,cursor) {
+  let best
+  const factor = Math.cos(position.lat*Math.PI/180)
+  for(let i=Math.max(0,cursor-12);i<path.length;i++) {
+    const segment=path[i]
+    const ax=(segment.a.lon-position.lon)*factor, ay=segment.a.lat-position.lat
+    const dx=(segment.b.lon-segment.a.lon)*factor, dy=segment.b.lat-segment.a.lat
+    const t=Math.min(1,Math.max(0,-(ax*dx+ay*dy)/(dx*dx+dy*dy)))
+    const gap=Math.hypot(ax+t*dx,ay+t*dy)*111195
+    if (!best || gap < best.gap) best={segment,t,gap,index:i}
+    if (best.gap < 12 && i > best.index+22) break
+  }
+  return best
+}
+function updateNavigation() {
+  if (!navigating || !navRoute || !current || !accurate || watch===undefined) return
+  const hit=closestRouteSegment(current,navRoute.segments,navCursor)
+  if (!hit) return
+  if (hit.gap>85) {
+    navManeuver.textContent='⚠'
+    navRoad.textContent=''
+    navInstruction.textContent=autoReroute() ? navText.recalculate : navText.off
+    return
+  }
+  navCursor=Math.max(navCursor,hit.index)
+  const {segment,t}=hit
+  const progress=segment.progress+t*segment.meters
+  const remaining=Math.max(0,navRoute.length-progress)
+  navProgress=progress
+  if (remaining<55 && distance(current,navRoute.target)<40) {
+    setNavigating(false)
+    navInstruction.textContent=navText.arrival
+    navDetail.textContent=navRoute.target.label
+    navStart.hidden=false
+    navStop.hidden=true
+    return
+  }
+  const next=navRoute.steps[segment.stepIndex+1]
+  const toTurn=Math.max(0,segment.stepLength-segment.stepProgress-t*segment.meters)
+  const turn = next?.maneuver
+  const directions = {'left':'↰','slight left':'↖','sharp left':'↰','right':'↱','slight right':'↗','sharp right':'↱','uturn':'↶'}
+  navManeuver.textContent = turn?.type === 'arrive' ? '●' :
+    ['roundabout','rotary'].includes(turn?.type) ? '⟳' : directions[turn?.modifier] || '↑'
+  navRoad.textContent = turn?.type === 'arrive' ? navRoute.target.label : next?.name || ''
+  const instruction=turnInstruction(next)+' '+navText.in+' '+describeDistance(toTurn)
+  if (navInstruction.textContent!==instruction) navInstruction.textContent=instruction
+  const ratio=navRoute.length>0 ? remaining/navRoute.length : 0
+  navDetail.textContent=routeSummary(remaining,navRoute.duration*ratio)
+  showNextHazard()
+}
+navStart.onclick = () => {
+  if (!navRoute?.segments.length) return
+  if (!current || !accurate || watch===undefined) {
+    navInstruction.textContent=navText.waiting
+    startGps(true)
+    return
+  }
+  setNavigating(true)
+  navCursor=0
+  navStart.hidden=true
+  navStop.hidden=false
+  setFollowing(true)
+  map.closePopup()
+  followNavigationPosition(streetZoom)
+  updateNavigation()
+}
+navStop.onclick = () => rkCloseRoute()
+function rkOldStop() {
+  if (!navRoute) return
+  setNavigating(false)
+  navInstruction.textContent=navRoute.target.label
+  navDetail.textContent=routeSummary(navRoute.distance,navRoute.duration)
+  showNextHazard()
+  navStart.hidden=false
+  navStop.hidden=true
+}
+searchRoute.onclick = async () => {
+  if (!destination || !map || searchRoute.disabled) return
+  if (!current || !accurate || watch === undefined) {
+    searchStatus.textContent = searchText.needGps
+    startGps(true)
+    return
+  }
+  const target = destination
+  searchRoute.disabled = true
+  searchStatus.textContent = searchText.routes
+  try {
+    const route = await requestRoute(current,target)
+    if (destination !== target) return
+    setNavigating(false)
+    saveRoute(route,target)
+    map.fitBounds(routeLine.getBounds(),{padding:[45,58],maxZoom:16})
+    searchStatus.textContent = routeSummary(route.distance,route.duration)
+    searchDialog.close()
+    navCard.scrollIntoView({block:'nearest'})
+  } catch { searchStatus.textContent = searchText.routeFail }
+  finally { searchRoute.disabled = false }
+}
+searchClear.onclick = () => {
+  clearNavigation()
+  destination = undefined
+  destinationPin?.remove()
+  routeLine?.remove()
+  searchRoute.hidden = searchClear.hidden = true
+  searchStatus.textContent = ''
+}
+function rkCloseRoute() {
+  searchClear.onclick()
+  try { syncMap3d() } catch {}
+  try { if (map3d && map3dOn && following && dv.shown) drawMotion(dv.shown,true) } catch {}
+}
+document.querySelector('#navigation-close').onclick = rkCloseRoute
+// keep Location, the limit sign and the zoom buttons above the route card instead of under it
+setInterval(() => {
+  const card = document.querySelector('#navigation-card')
+  const show = card && !card.hidden && card.offsetParent
+  const cr = show ? card.getBoundingClientRect() : null
+  for (const el of document.querySelectorAll('.map-toolbar, #rk-limit, #map3d .maplibregl-ctrl-bottom-left')) {
+    const cur = +(el.dataset.rkLift || 0)
+    let need = 0
+    if (cr) {
+      const r = el.getBoundingClientRect(), bottom = r.bottom + cur, top = r.top + cur
+      if (r.width && bottom > cr.top - 6 && top < cr.bottom && r.right > cr.left && r.left < cr.right) need = Math.round(bottom - cr.top + 10)
+    }
+    if (need !== cur) { el.dataset.rkLift = need; el.style.transform = need ? 'translateY(' + -need + 'px)' : '' }
+  }
+}, 300)
+const fixedLayer = map && L.layerGroup().addTo(map)
+const fixed = document.querySelector('#fixed')
+const fixedStatus = document.querySelector('#fixed-status')
+const mapFeedback = document.querySelector('#map-feedback')
+let feedbackTimer
+function showMapFeedback(message) {
+  clearTimeout(feedbackTimer)
+  mapFeedback.textContent = message
+  mapFeedback.hidden = !message
+  if (message) feedbackTimer = setTimeout(() => { mapFeedback.hidden = true }, 4200)
+}
+function fixedFeedback(message) {
+  fixedStatus.textContent = message
+  if (!fixedQuiet || !message) showMapFeedback(message)
+}
+let fixedOn = getPreference('rk-fixed') !== '0'
+var fixedQuiet = true
+let fixedRequest
+let fixedTimer
+async function loadFixed() {
+  fixedRequest?.abort()
+  if (!fixedOn || !map) { fixedLayer?.clearLayers(); syncMap3d(); return }
+  const b = map.getBounds()
+  const box = [b.getSouth(),b.getWest(),b.getNorth(),b.getEast()]
+  if (map.getZoom() < 10 || box[2]-box[0] > 1.8 || box[3]-box[1] > 3.2) {
+    fixedLayer?.clearLayers(); syncMap3d()
+    fixedFeedback('Zoom in to see fixed cameras.')
+    return
+  }
+  const request = new AbortController()
+  fixedRequest = request
+  fixedFeedback('Loading fixed cameras…')
+  try {
+    const bounds = box.map(n=>n.toFixed(3)).join(',')
+    const response = await fetch('/fixed-cameras?dataset=eu-4&box='+bounds,
+      {signal:request.signal})
+    if (!response.ok) throw Error()
+    const rows = await response.json()
+    if (request.signal.aborted || !fixedOn) return
+    if (!rows.length && response.headers.get('X-OSM-Coverage') !== 'full') {
+      fixedLayer?.clearLayers(); syncMap3d()
+      fixedFeedback("Fixed camera data is not available for this area yet.")
+      return
+    }
+    fixedLayer?.clearLayers()
+    for (const item of rows) {
+      const popup = document.createElement('div')
+      const heading = document.createElement('strong')
+      heading.textContent = searchText.camera
+      const coords = document.createElement('p')
+      coords.textContent = searchText.point+' · '+item.lat.toFixed(5)+', '+item.lon.toFixed(5)
+      const source = document.createElement('small')
+      source.textContent = item.source === 'fr' ? 'Ministère de l’Intérieur, France' : item.source === 'own' ? 'NooW camera database' : 'OpenStreetMap / camera dataset'
+      popup.append(heading,coords,source)
+      if (current && accurate) {
+        const meters = document.createElement('span')
+        meters.textContent = describeDistance(distance(current,item))
+        popup.append(meters)
+      }
+      L.marker([item.lat,item.lon],{icon:L.divIcon({className:'fixed-camera-pin',html:'<span class="camera-glyph" aria-hidden="true"></span>',iconSize:[24,24],iconAnchor:[12,12]}),keyboard:true})
+      .bindPopup(popup).addTo(fixedLayer)
+    }
+    syncMap3d()
+    fixedFeedback(rows.length ? 'Fixed cameras in view: '+rows.length : 'No fixed cameras mapped in this view.')
+  } catch {
+    if (!request.signal.aborted) fixedFeedback('The fixed camera source did not respond.')
+  }
+}
+fixed.setAttribute('aria-pressed',String(fixedOn))
+if (fixedOn) setTimeout(() => void loadFixed(), 1500)
+fixed.onclick = () => {
+  fixedQuiet = false
+  fixedOn = !fixedOn
+  setPreference('rk-fixed', fixedOn ? '1' : '0')
+  fixed.setAttribute('aria-pressed',String(fixedOn))
+  if (fixedOn && !map) { fixedFeedback("The map did not load."); return }
+  if (fixedOn && map && map.getZoom() < 10) {
+    map.setZoom(13)
+    clearTimeout(fixedTimer)
+    void loadFixed()
+  } else if (fixedOn) void loadFixed()
+  else { fixedRequest?.abort(); fixedLayer?.clearLayers(); syncMap3d(); fixedFeedback(''); }
+}
+let fixedLastView = 0
+map?.on('moveend',() => {
+  if (!fixedOn) return
+  const now=Date.now()
+  if (following && current && now-fixedLastView<1800) return
+  fixedLastView=now; clearTimeout(fixedTimer); fixedTimer=setTimeout(loadFixed,500)
+})
+const markers = map && L.layerGroup().addTo(map)
+if (!map) document.querySelector('#map').textContent = 'Map did not load. You can still view the report list.'
+const status = document.querySelector('#status')
+const alarm = document.querySelector('#alarm')
+const alarmMessage = document.querySelector('#alarm-message')
+const soundUnlock = document.querySelector('#alarm-sound')
+let activeAlert
+let focusedAlert
+document.querySelector('#alarm-map').onclick = () => {
+  if (activeAlert) {
+    focusAlert(activeAlert)
+    document.querySelector('.map-wrap').scrollIntoView({block:'nearest'})
+  }
+}
+soundUnlock.onclick = async () => {
+  try { if (await enableAudio()) checkAlerts() }
+  catch { status.textContent = 'Audio could not start. Check the phone volume.' }
+}
+const reportButtons = [...document.querySelectorAll('[data-kind]')]
+const kindFilter = document.querySelector('#kind-filter')
+const categories = {
+  radar: {label:'Radar',color:'#d92438'},
+  crash: {label:'Crash',color:'#c25023'},
+  closure: {label:'Road closed',color:'#7943b6'},
+  hazard: {label:'Road hazard',color:'#137d94'},
+  suspect: {label:"Possible speed trap",color:'#e08a1e'},
+  police: {label:"Possible police check",color:'#2b6fe0'}
+}
+const category = item => categories[item.kind] || categories.radar
+const enableReporting = enabled => reportButtons.forEach(control => {
+  control.setAttribute('aria-disabled',String(!enabled || servicePaused))
+})
+kindFilter.onchange = () => renderReports()
+const list = document.querySelector('#report-list')
+const count = document.querySelector('#count')
+const empty = document.querySelector('#empty')
+const feedback = document.querySelector('#share-feedback')
+document.querySelector('#country').onclick = () => {
+  setFollowing(false)
+  map?.fitBounds([[41.83,20.00],[43.29,21.81]],{padding:[12,12],maxZoom:10,animate:false})
+}
+document.querySelector('#europe').onclick = () => {
+  setFollowing(false)
+  map?.fitBounds([[34,-12],[71,45]],{padding:[12,12],maxZoom:5,animate:false})
+}
+const locationButton = document.querySelector('#locate')
+locationButton.onclick = () => {
+  setFollowing(true)
+  if (current && watch !== undefined && map) {
+    if (map3dOn && map3dReady) followMap3d(true)
+    else if (navigating) followNavigationPosition(streetZoom)
+    else map.setView(point(dv?.shown || current), accurate ? streetZoom : 14, {animate:false})
+  }
+  if (watch === undefined) startGps(true)
+}
+document.querySelector('#share').onclick = async () => {
+  const url = new URL('/', location.href).href
+  try {
+    if (navigator.share) await navigator.share({title: 'NooW', url})
+    else { await navigator.clipboard.writeText(url); feedback.textContent = 'Link copied.'; feedback.hidden = false }
+  } catch (error) {
+    if (error.name !== 'AbortError') { feedback.textContent = url; feedback.hidden = false }
+  }
+}
+const alertStages = new Map()
+const audio = new Audio('/assets/alarm.wav?v=56')
+audio.preload = 'auto'
+audio.volume = 1
+let testFixed = false
+let spokenAlert = ''
+let audioReady = false
+let playback = null
+let repeats = 0
+async function enableAudio() {
+  return playTones(1)
+}
+function stopTones() {
+  playback = null
+  repeats = 0
+  spokenAlert = ''
+  audio.pause()
+  void window.RK_SMART_AUDIO?.stop()
+}
+audio.addEventListener('ended', () => {
+  if (repeats <= 0) {
+    if (spokenAlert && window.RK_SAY && window.RK_SAY(spokenAlert)) { spokenAlert = ''; return }
+    const speech = window.speechSynthesis
+    const locale = document.documentElement.lang
+    const voice = speech?.getVoices().find(v => v.lang.toLowerCase().split('-')[0] === locale)
+    if (voice && spokenAlert) {
+      const say = new SpeechSynthesisUtterance(spokenAlert)
+      say.voice = voice
+      say.volume = 1
+      speech.speak(say)
+    }
+    spokenAlert = ''
+    return
+  }
+  repeats--
+  audio.currentTime = 0
+  void audio.play().catch(() => { audioReady = false; repeats = 0; soundUnlock.hidden = false })
+})
+async function playTones(count, fixedCamera = false, message = '') {
+  const rkMode = window.RK_SET ? window.RK_SET().sound : 'voice'
+  if (rkMode === 'off' || rkMode === 'vibrate') {
+    try { if (rkMode === 'vibrate') navigator.vibrate?.([400,150,400,150,400]) } catch {}
+    try { window.RK_NATIVE_NOTIFY?.() } catch {}
+    return true
+  }
+  // Prefer the native navigation audio engine. It follows the system's route
+  // automatically and only ducks music for the duration of the alert.
+  if (window.RK_SMART_AUDIO?.available()) {
+    const result = await window.RK_SMART_AUDIO.play(count, fixedCamera, rkMode === 'voice' ? message : '')
+    if (result?.ok) {
+      audioReady = true
+      soundUnlock.hidden = true
+      return true
+    }
+    // Never override active calls or another alert, and avoid invisible web audio
+    // in the background. The local notification remains the fallback there.
+    if (result?.busy || result?.reason === 'call_active' ||
+        result?.reason === 'audio_focus_unavailable' || result?.reason === 'audio_session_unavailable' || document.visibilityState !== 'visible') return false
+  }
+  const run = {}
+  playback = run
+  repeats = count - 1
+  spokenAlert = message
+  const source = fixedCamera ? '/assets/alarm-fixed.wav?v=56' : '/assets/alarm.wav?v=56'
+  if (new URL(audio.src, location.href).pathname !== new URL(source,location.href).pathname)
+    audio.src = source
+  try {
+    audio.currentTime = 0
+    await audio.play()
+    if (playback !== run) return false
+    audioReady = true
+    soundUnlock.hidden = true
+    return true
+  } catch {
+    if (playback === run) {
+      repeats = 0
+      audioReady = false
+      soundUnlock.hidden = false
+    }
+    return false
+  }
+}
+document.querySelector('#audio-test').onclick = async () => {
+  const fixedCamera = testFixed
+  const started = await playTones(1,fixedCamera,fixedCamera ? "Fixed speed camera ahead" : "Reported speed trap ahead")
+  if (started) testFixed = !testFixed
+  status.textContent = started
+    ? 'Alert test started. Check volume and Bluetooth if you cannot hear it.'
+    : 'Your phone did not start audio. Try again in Chrome or Safari.'
+}
+const ownReports = new Set()
+function getPreference(key) { try { return localStorage.getItem(key) } catch { return null } }
+function setPreference(key,value) { try { localStorage.setItem(key,value) } catch {} }
+const device = getPreference('rk-device') || (
+  globalThis.crypto?.randomUUID ? crypto.randomUUID() :
+    '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, digit =>
+      (Number(digit) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> (Number(digit) / 4)).toString(16))
+)
+setPreference('rk-device',device)
+const confirmed = new Set()
+const pending = new Set()
+let servicePaused = false
+let installSeen = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+let lastHeartbeat = 0
+function sendHeartbeat(force = false) {
+  if (servicePaused || document.visibilityState !== 'visible' ||
+      (!force && Date.now() - lastHeartbeat < 60000)) return
+  lastHeartbeat = Date.now()
+  void fetch('/usage', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({device,gps:Boolean(current && accurate),installed:installSeen}),
+    keepalive:true
+  }).catch(() => {})
+}
+window.addEventListener('appinstalled', () => { installSeen = true; sendHeartbeat(true) })
+document.addEventListener('visibilitychange', () => sendHeartbeat())
+let nearOnly = false
+let following = true
+function setFollowing(value) {
+  following = value
+  if (typeof dv !== 'undefined' && dv) dv.gesturePaused = false
+}
+map?.on('dragstart boxzoomstart', () => pauseFollowForGesture())
+map?.on('resize', () => {
+  if (navigating && following && current) followNavigationPosition()
+})
+let lastRows = ''
+const all = document.querySelector('#all')
+const near = document.querySelector('#near')
+function filterReports(value) {
+  nearOnly = value
+  near.setAttribute('aria-pressed',String(value))
+  all.setAttribute('aria-pressed',String(!value))
+  renderReports()
+  if (value && watch === undefined) startGps()
+}
+all.onclick = () => filterReports(false)
+near.onclick = () => filterReports(true)
+function describeDistance(meters) {
+  return meters < 1000 ? Math.round(meters) + ' m' :
+    new Intl.NumberFormat('en', {maximumFractionDigits:1}).format(meters / 1000) + ' km'
+}
+function focusAlert(report) {
+  if (!map || !report) return
+  setFollowing(false)
+  const far = current && distance(current, report) > 150
+  if (far) map.fitBounds([point(current),point(report)], {padding:[60,60],maxZoom:17,animate:true})
+  else map.setView(point(report), 18, {animate:true})
+  try {
+    const ring = L.circleMarker(point(report), {radius:26,color:'#ffd400',weight:5,fillColor:'#ffd400',fillOpacity:0.18,interactive:false}).addTo(map)
+    let n = 0; const blink = setInterval(() => { ring.setStyle({opacity: n % 2 ? 1 : 0.25, fillOpacity: n % 2 ? 0.18 : 0.05}); if (++n > 10) { clearInterval(blink); map.removeLayer(ring) } }, 450)
+    markers.eachLayer(layer => { const ll = layer.getLatLng && layer.getLatLng(); if (ll && Math.abs(ll.lat - report.lat) < 1e-6 && Math.abs(ll.lng - report.lon) < 1e-6 && layer.openPopup) layer.openPopup() })
+  } catch {}
+  try { if (typeof map3d !== 'undefined' && map3d && !document.querySelector('#map3d').hidden) map3d.easeTo({center:[report.lon, report.lat], zoom:17.5, duration:600}) } catch {}
+}
+window.RK_API = {state: () => ({reports, current, accurate, ownReports}), confirm: item => confirm(item), dismiss: item => removeReport(item)}
+const unknownRoad = 'unknown road'
+let reports = [], sending = false, current, previous, roadFix, watch, accurate = false, marker, latestRequest = 0
+const radians = angle => angle * Math.PI / 180
+const degrees = angle => (angle * 180 / Math.PI + 360) % 360
+const difference = (a,b) => Math.abs((a-b+540)%360-180)
+const point = ({lat,lon}) => [lat,lon]
+const distance = (a,b) => {
+  const x = radians(b.lat-a.lat), y = radians(b.lon-a.lon)
+  const h = Math.sin(x/2)**2 + Math.cos(radians(a.lat))*Math.cos(radians(b.lat))*Math.sin(y/2)**2
+  return 12742000 * Math.asin(Math.sqrt(Math.min(1,h)))
+}
+const bearing = (a,b) => {
+  const delta = radians(b.lon-a.lon)
+  return degrees(Math.atan2(Math.sin(delta)*Math.cos(radians(b.lat)),
+    Math.cos(radians(a.lat))*Math.sin(radians(b.lat)) -
+    Math.sin(radians(a.lat))*Math.cos(radians(b.lat))*Math.cos(delta)))
+}
+let fixedNearby = []
+let fixedGpsKey = '', fixedGpsLoadedAt = 0
+let fixedLoading = ''
+let fixedRetryAfter = 0
+const currentFixedPrefix = 'fixed:'
+const fixedGpsRadius = 500
+async function refreshFixedForGps() {
+  if (!current || !accurate || servicePaused) return
+  const {lat,lon} = current
+  const y = Math.floor(lat * 20) / 20
+  const x = Math.floor(lon * 20) / 20
+  const key = y + ':' + x
+  if ((key === fixedGpsKey && Date.now()-fixedGpsLoadedAt<300000) || key === fixedLoading || Date.now() < fixedRetryAfter) return
+  const box = [Math.max(27,y-.04),Math.max(-32,x-.06),Math.min(73,y+.09),Math.min(49,x+.11)]
+  if (box[0] >= box[2] || box[1] >= box[3]) return
+  fixedLoading = key
+  try {
+    const response = await fetch('/fixed-cameras?dataset=eu-4&box='+box.map(n=>n.toFixed(3)).join(','),{
+      signal:AbortSignal.timeout(6500)
+    })
+    if (!response.ok) throw Error()
+    const points = await response.json()
+    if (fixedLoading !== key || !current || servicePaused) return
+    fixedGpsKey = key
+    fixedGpsLoadedAt = Date.now()
+    fixedNearby = points.map(({lat,lon,kind,limit,endLat,endLon})=>({lat,lon,id:currentFixedPrefix+lat+':'+lon,kind:'fixed',camKind:kind||'speed',limit:limit||null,endLat,endLon}))
+    syncMap3d()
+    checkAlerts()
+  } catch {
+    if (fixedLoading === key) fixedRetryAfter = Date.now() + 12000
+  } finally {
+    if (fixedLoading === key) fixedLoading = ''
+  }
+}
+function checkAlerts() {
+  const road = current && roadFix && distance(roadFix,current) < 90 ? roadFix.road : null
+  const nearby = current && accurate && reports.map(item => {
+    const meters = distance(current,item)
+    const moving = Number.isFinite(current.heading)
+    const ahead = !moving || meters < 35 || difference(current.heading,bearing(current,item)) < 85
+    return {item,meters,matched: Boolean(road && item.road === road && ahead && moving)}
+  }).filter(({item,meters}) =>
+    !ownReports.has(item.id) && item.expires > Date.now() && meters <= (window.RK_SET ? window.RK_SET().alertM : 3000) &&
+    ((!item.kind || item.kind === 'radar' || item.kind === 'suspect' || item.kind === 'crash' || item.kind === 'police') || !road || item.road === unknownRoad || item.road === road)
+  ).sort((a,b) => Number(b.matched)-Number(a.matched) || a.meters-b.meters)
+  const camera = current && accurate && !servicePaused && fixedNearby.map(item=>({
+    item,meters:distance(current,item),matched:false
+  })).filter(({item,meters}) => meters <= Math.max(fixedGpsRadius, (window.RK_SET ? window.RK_SET().alertM : 3000)) &&
+    (!Number.isFinite(current.heading) || meters < 35 || difference(current.heading,bearing(current,item)) < 65)
+  ).sort((a,b)=>a.meters-b.meters)[0]
+  const onRoute = routeAlert()
+  const autoParked=window.RK_SET?.().autoStop!==false&&window.RK_MOBILITY?.state().parked&&!navigating
+  const event = !servicePaused && !autoParked && (onRoute || camera || (nearby && nearby[0]))
+  alarm.hidden = !event
+  driveModeUpdate(event || null)
+  if (!event) { activeAlert = undefined; focusedAlert = undefined; window.RK_CURRENT_ALERT=null; return }
+  const {item:report,meters,matched} = event
+  activeAlert = report
+  const fixedCamera = report.kind === 'fixed'
+  const radar = !report.kind || report.kind === 'radar' || report.kind === 'suspect'
+  alarm.dataset.camera = String(radar || fixedCamera)
+  const label = fixedCamera ? camLabel(report) : radar ? (matched ? 'Speed camera ahead' : 'Speed camera nearby') : category(report).label
+  const message = (report.kind === 'suspect' ? "Possible speed trap (heavy braking)" : report.kind === 'police' ? "Possible police check" : label) + ' · ' + Math.round(meters) + ' m away'
+  if (alarmMessage.textContent !== message) alarmMessage.textContent = message
+  const rkStages = [3000,2000,1500,1000,500,300,100]
+  const stage = Math.max(1, rkStages.filter(t => meters <= t).length)
+  window.RK_CURRENT_ALERT={id:report.id,lat:report.lat,lon:report.lon,kind:report.kind||'radar',meters,stage,camKind:report.camKind||null,limit:report.limit||null,ts:Date.now(),title:label,body:message}
+  const alertForNotification = window.RK_CURRENT_ALERT
+  const notifyRadar = radar || fixedCamera || report.kind==='suspect' || report.kind==='police'
+  const nativeAudio = window.RK_SMART_AUDIO?.available() === true
+  if(notifyRadar && !nativeAudio)try{window.RK_NATIVE_NOTIFY?.(alertForNotification)}catch{}
+  const focusKey = report.id
+  if (!fixedCamera && focusedAlert !== focusKey) {
+    focusedAlert = focusKey
+    if (!navigating) focusAlert(report)
+  }
+  soundUnlock.hidden = audioReady
+  if (!radar && !fixedCamera && !['crash','police'].includes(report.kind) && meters > 1000) return
+  const toneStage = (radar || fixedCamera || ['crash','police'].includes(report.kind)) ? stage : 1
+  if (toneStage <= (alertStages.get(report.id) || 0)) {
+    if (notifyRadar && nativeAudio) window.RK_NATIVE_NOTIFY?.(alertForNotification, true)
+    return
+  }
+  if (!audioReady || !audio.paused || window.RK_SMART_AUDIO?.busy()) return
+  alertStages.set(report.id, toneStage)
+  window.RK_LAST_ALERT = {id: report.id, lat: report.lat, lon: report.lon, kind: fixedCamera ? 'fixed' : (report.kind || 'radar'), meters, at: rkStages[stage - 1], camKind: report.camKind || null, limit: report.limit || null, ts: Date.now()}
+  const spoken = fixedCamera ? "Fixed speed camera ahead" : radar ? "Reported speed trap ahead" : ''
+  void playTones(meters <= 300 ? 5 : 3, fixedCamera, report.kind === 'suspect' ? "Caution, possible speed trap ahead" : report.kind === 'police' ? "Caution, possible police check ahead" : report.kind === 'crash' ? "Caution, accident ahead" : spoken).then(started => {
+    if (notifyRadar && nativeAudio) window.RK_NATIVE_NOTIFY?.(alertForNotification, started)
+    if (!started && alertStages.get(report.id) === toneStage) alertStages.delete(report.id)
+  })
+}
+
+async function refresh() {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 12000)
+  try {
+    const response = await fetch('/reports', {cache:'no-store',signal:controller.signal})
+    if (response.status === 423) {
+      servicePaused = true
+      reports = []
+      renderReports()
+      checkAlerts()
+      stopTones()
+      enableReporting(false)
+      status.textContent = 'NooW is temporarily paused.'
+      return
+    }
+    if (!response.ok) throw Error('Report server did not respond.')
+    if (servicePaused) {
+      servicePaused = false
+      enableReporting(Boolean(current && accurate && watch !== undefined))
+      status.textContent = 'NooW is active again.'
+    }
+    reports = (await response.json()).filter(item => item.expires > Date.now())
+    const activeIds = new Set(reports.map(item => item.id))
+    for (const id of alertStages.keys()) if (!id.startsWith(currentFixedPrefix) && !activeIds.has(id)) alertStages.delete(id)
+    renderReports()
+    computeRouteHazards()
+    syncMap3d()
+    checkAlerts()
+  } catch {
+    if (!reports.length) empty.textContent = 'Could not load reports. Retrying.'
+  } finally { clearTimeout(timeout) }
+}
+function renderReports() {
+  const visible = reports.map(item => ({item, meters: current && accurate ? distance(current,item) : Infinity}))
+    .filter(({item,meters}) => (!nearOnly || meters <= 5000) && (!kindFilter.value || (item.kind || 'radar') === kindFilter.value))
+    .sort((a,b) => a.meters - b.meters || b.item.expires - a.item.expires)
+  const rows = visible.map(({item,meters}) => ({
+    item, km: Number.isFinite(meters) ? (meters/1000).toFixed(1) + ' km' : '',
+    minutes: Math.max(1,Math.ceil((item.expires-Date.now())/60000)),
+    canConfirm: meters <= 1000 && !ownReports.has(item.id),
+    canDismiss: meters <= 300,
+    confirmed: confirmed.has(item.id), pending: pending.has(item.id)
+  }))
+  const key = JSON.stringify([nearOnly,kindFilter.value,Boolean(current && accurate),rows])
+  if (key === lastRows) return
+  lastRows = key
+  markers?.clearLayers()
+  list.replaceChildren()
+  count.textContent = rows.length
+  empty.hidden = rows.length > 0
+  empty.textContent = nearOnly
+    ? current && accurate ? 'No reports within 5 km.' : 'Enable location for nearby reports.'
+    : 'No active reports right now.'
+  for (const row of rows) {
+    const {item} = row
+    const name = item.road.charAt(0).toUpperCase() + item.road.slice(1)
+    const type = category(item)
+    const pin = map && L.circleMarker(point(item), {radius:9, color:'#fff6df', weight:2, fillColor:type.color, fillOpacity:1})
+      .bindPopup(type.label).addTo(markers)
+    const entry = document.createElement('li')
+    entry.className = 'report-item'
+    const action = document.createElement('button')
+    const road = document.createElement('span')
+    const detail = document.createElement('small')
+    const time = document.createElement('small')
+    road.textContent = type.label
+    road.style.color = 'var(--text)'
+    detail.className = 'report-detail'
+    detail.textContent = name + ' · ' + (item.confirmations || 0) + ' confirmations'
+    road.append(detail)
+    time.textContent = [row.km,row.minutes + ' min'].filter(Boolean).join(' · ')
+    action.append(road,time)
+    action.onclick = () => {
+      setFollowing(false)
+      map?.setView(point(item),15)
+      pin?.openPopup()
+      document.querySelector('.map-wrap').scrollIntoView({block:'nearest'})
+    }
+    entry.append(action)
+    if (row.canConfirm || row.confirmed) {
+      const vote = document.createElement('button')
+      vote.className = 'confirm'
+      vote.textContent = row.confirmed ? 'Confirmed' : row.pending ? 'Sending…' : 'Confirm it is still there'
+      vote.disabled = row.pending || row.confirmed
+      vote.onclick = () => confirm(item)
+      entry.append(vote)
+    }
+    if (row.canDismiss) {
+      const dismiss = document.createElement('button')
+      dismiss.className = 'confirm dismiss'
+      dismiss.textContent = 'No longer there'
+      dismiss.disabled = row.pending
+      dismiss.onclick = () => removeReport(item)
+      entry.append(dismiss)
+    }
+    list.append(entry)
+  }
+  syncMap3d()
+}
+async function confirm(item) {
+  if (!current || !accurate || pending.has(item.id) || confirmed.has(item.id)) return
+  pending.add(item.id)
+  renderReports()
+  try {
+    const response = await fetch('/reports/confirm', {
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:item.id,device,lat:current.lat,lon:current.lon}),
+      signal:AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw Error()
+    confirmed.add(item.id)
+    await refresh()
+  } catch { status.textContent = 'Confirmation was not sent. Try again.' }
+  finally { pending.delete(item.id); renderReports() }
+}
+async function removeReport(item) {
+  if (!current || !accurate || pending.has(item.id) || distance(current,item) > 300) return
+  pending.add(item.id)
+  renderReports()
+  try {
+    const response = await fetch('/reports/dismiss', {
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:item.id,lat:current.lat,lon:current.lon}),
+      signal:AbortSignal.timeout(5000)
+    })
+    if (!response.ok && response.status !== 404) throw Error()
+    reports = reports.filter(report => report.id !== item.id)
+    status.textContent = 'Report closed for everyone.'
+    renderReports()
+    checkAlerts()
+    await refresh()
+  } catch { status.textContent = 'Could not close the report. Try again.' }
+  finally { pending.delete(item.id); renderReports() }
+}
+// GPS course is noisy at low speed: smooth it, and ignore a single sudden flip
+var rkFlip = null
+function rkSteady(prev, raw, speed) {
+  const d = ((raw - prev + 540) % 360) - 180
+  if (Math.abs(d) > 110) {
+    if (rkFlip !== null && Math.abs(((raw - rkFlip + 540) % 360) - 180) < 35) { rkFlip = null; return raw }
+    rkFlip = raw
+    return prev
+  }
+  rkFlip = null
+  const k = speed < 4 ? .35 : speed < 10 ? .6 : .85
+  return (prev + d * k + 360) % 360
+}
+let lastAcceptedGpsTime = 0
+async function locate({coords,timestamp}) {
+  if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude) ||
+      Math.abs(coords.latitude)>90 || Math.abs(coords.longitude)>180) return
+  const ts = Number.isFinite(timestamp) && timestamp>0 ? timestamp : Date.now()
+  if (lastAcceptedGpsTime && ts < lastAcceptedGpsTime) return
+  lastAcceptedGpsTime = ts
+  const next = {lat:coords.latitude, lon:coords.longitude,
+    heading:Number.isFinite(coords.heading) && coords.heading>=0 ? coords.heading%360 : null,
+    speed:Number.isFinite(coords.speed) && coords.speed>=0 ? coords.speed : null,accuracy:coords.accuracy}
+  window.RK_LAST_FIX = Date.now()
+  window.RK_POS = next
+  window.RK_AUTO_THEME?.()
+  const rkMoving = next.speed === null ? (previous && distance(previous,next) > 18) : next.speed > 2
+  if (rkMoving) window.RK_DRIVEN_AT = Date.now()
+  if (!rkMoving && rkUseCompass()) next.heading = window.RK_COMPASS
+  else if (!(Number.isFinite(next.heading) && rkMoving) && rkMoving && previous && distance(previous,next) > 8)
+    next.heading = bearing(previous,next)
+  else if (!rkMoving && current && Number.isFinite(current.heading)) next.heading = current.heading
+  else if (!Number.isFinite(next.heading) && current && Number.isFinite(current.heading)) next.heading = current.heading
+  if (rkMoving && Number.isFinite(next.heading) && current && Number.isFinite(current.heading)) next.heading = rkSteady(current.heading, next.heading, next.speed || 0)
+  if (!previous || distance(previous,next) > 8) previous = next
+  const hadGps = Boolean(current && accurate)
+  current = next
+  accurate = coords.accuracy <= 100
+  speedSample(coords)
+  smartSample(coords)
+  updateNavigation()
+  if (accurate && !hadGps) sendHeartbeat(true)
+  if (accurate) void refreshFixedForGps()
+  if (map && !marker) {
+    const icon = L.divIcon({className:'user-car-icon',html:'<span class="user-car" aria-hidden="true"></span><span class="user-position-label">You are here</span>',
+      iconSize:[32,38],iconAnchor:[16,19]})
+    marker = L.marker(point(next),{icon,interactive:false,keyboard:false,zIndexOffset:500}).addTo(map)
+    if (following && !accurate) map.setView(point(next), 14)
+  }
+  update3D()
+  if (following && accurate && !hadGps) {
+    dv.zoom = 18.25
+    if (!map3dOn || !map3dReady) map.setView(point(next), streetZoom, {animate:false})
+  }
+  driveFix(coords.accuracy)
+  corrTick()
+  limTick()
+  renderReports()
+  const matched = roadFix && distance(roadFix,next) < 75
+  enableReporting(!sending && accurate)
+  checkAlerts()
+  if (!accurate) status.textContent = gpsCopy.approx + ' (±' + Math.round(coords.accuracy) + ' m)'
+  else if (!hadGps) { status.textContent = gpsCopy.done; showMapFeedback(gpsCopy.done) }
+  if (matched || coords.accuracy > 60 ||
+      Date.now()-latestRequest < 2500) return
+  latestRequest = Date.now()
+  try {
+    const url = '/road?lon=' + next.lon.toFixed(6) + '&lat=' + next.lat.toFixed(6)
+    const coords = next.lon.toFixed(6) + ',' + next.lat.toFixed(6)
+    const sources = [url, 'https://routing.openstreetmap.de/routed-car/nearest/v1/driving/' + coords + '?number=1',
+      'https://router.project-osrm.org/nearest/v1/driving/' + coords + '?number=1']
+    const road = await Promise.any(sources.map(async source => {
+      const response = await fetch(source, {signal: AbortSignal.timeout(4500)})
+      if (!response.ok) throw Error()
+      const {waypoints} = await response.json()
+      const hit = waypoints?.[0]
+      if (!hit?.name?.trim() || hit.distance > 50) throw Error()
+      return hit
+    }))
+    if (watch === undefined || !current || distance(next,current) >= 75) return
+    roadFix = {...next, road:road.name.trim().toLowerCase()}
+    enableReporting(!sending && accurate)
+    status.textContent = 'Road identified · ' + road.name
+    checkAlerts()
+  } catch {
+    if (watch !== undefined) status.textContent = 'Road not identified. You can still report using GPS.'
+  }
+}
+const gpsCopy = {"waiting": "Waiting for the browser to return your location…", "denied": "Allow location for NooW in your phone settings, then refresh the page.", "unavailable": "Location was unavailable. Tap Location to try again.", "unsupported": "Location is unavailable in this browser.", "approx": "Approximate location", "done": "Location found.", "permission": "Approximate location. Enable Precise Location to report."}
+let gpsAttempt = 0
+let gpsError
+function startGps(interactive = false) {
+  if (!navigator.geolocation) {
+    status.textContent = gpsCopy.unsupported
+    if (interactive) showMapFeedback(status.textContent)
+    return
+  }
+  if (watch !== undefined) {
+    if (interactive) showMapFeedback(gpsError || gpsCopy.waiting)
+    return
+  }
+  const attempt = ++gpsAttempt
+  gpsError = undefined
+  status.textContent = gpsCopy.waiting
+  showMapFeedback(gpsCopy.waiting)
+  watch = navigator.geolocation.watchPosition(position => {
+    if (attempt !== gpsAttempt || watch === undefined) return
+    gpsError = undefined
+    void locate(position)
+  }, error => {
+    if (attempt !== gpsAttempt || watch === undefined) return
+    if (error.code === 1) {
+      navigator.geolocation.clearWatch(watch)
+      watch = undefined
+      accurate = false
+      enableReporting(false)
+      update3D()
+      gpsError = gpsCopy.denied
+    } else if (!current) gpsError = gpsCopy.unavailable
+    if (gpsError) {
+      status.textContent = gpsError
+      showMapFeedback(gpsError)
+      if (error.code === 1) clearTimeout(feedbackTimer)
+    }
+  },{enableHighAccuracy:true,maximumAge:1000,timeout:20000})
+  // A quick first estimate can center the map while the precise watch warms up.
+  if (!current && typeof navigator.geolocation.getCurrentPosition === 'function') {
+    navigator.geolocation.getCurrentPosition(position => {
+      if (attempt !== gpsAttempt || watch === undefined || current) return
+      if (Number.isFinite(position.coords.accuracy) && position.coords.accuracy <= 1000)
+        void locate(position)
+    },()=>{}, {enableHighAccuracy:false,maximumAge:30000,timeout:5000})
+  }
+}
+async function sendReport(kind) {
+  if (sending) return
+  if (servicePaused) { showMapFeedback("The app is paused."); return }
+  if (!current || !accurate || watch === undefined) {
+    if (current && !accurate) showMapFeedback(gpsCopy.permission)
+    else startGps(true)
+    return
+  }
+  const road = roadFix && distance(roadFix,current) < 75 ? roadFix.road : unknownRoad
+  sending = true
+  enableReporting(false)
+  try {
+    const response = await fetch('/reports', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...current, heading: Number.isFinite(current.heading) ? current.heading : 360, road, kind}), signal:AbortSignal.timeout(5000)})
+    const result = await response.json()
+    if (!response.ok) throw Error(result.error)
+    ownReports.add(result.id)
+    showMapFeedback("Report sent.")
+    status.textContent = category(result).label + ' · report sent and expires in one hour.'
+    await refresh()
+  } catch (error) {
+    status.textContent = error.message || 'Report was not sent.'
+    showMapFeedback(status.textContent)
+  } finally {
+    sending = false
+    enableReporting(Boolean(current && accurate && watch !== undefined))
+  }
+}
+
+// ===== Harta 3D live, radarët në rrugë dhe ri-llogaritja e rrugës =====
+var routeText = {
+  btn: "Map", noGl: "The 3D map is not available on this device.", onRoute: " on this route",
+  none: "✓ No speed cameras reported on this route", nextRadar: "Next speed camera in ",
+  nextFixed: "Next fixed camera in ", noneAhead: "✓ No more speed cameras ahead", nextSuspect: "Next possible speed trap in ",
+  suspect: n => n === 1 ? '1 possible speed trap' : n + ' possible speed traps', police: n => n === 1 ? '1 possible police check' : n + ' possible police checks',
+  radar: n => n === 1 ? '1 speed camera' : n + ' speed cameras', fixed: n => n === 1 ? '1 fixed camera' : n + ' fixed cameras', other: n => n === 1 ? '1 other report' : n + ' other reports'
+}
+var navHazards = document.querySelector('#navigation-hazards')
+var routeHazards = [], routeCameras = [], navProgress = 0
+var rerouting = false, lastReroute = 0, routeCameraToken = 0
+var map3d, map3dOn = false, map3dReady = false, map3dCar, map3dPopup, map3dRouteRef = null, syncingFrom3d = false
+var map3dEl = document.querySelector('#map3d')
+var map3dPinsKey = '', mapLoadTimer, mapProviderWaiting = false, mapboxFailedShown = false
+var view3dButton = document.querySelector('#view3d')
+var emptyGeo = {type:'FeatureCollection',features:[]}
+
+function isRadarKind(item) { return !item.kind || item.kind === 'radar' || item.kind === 'fixed' || item.kind === 'suspect' }
+function nearestOnRoute(position, segments) {
+  let best
+  const factor = Math.cos(position.lat*Math.PI/180)
+  for (const segment of segments) {
+    const ax=(segment.a.lon-position.lon)*factor, ay=segment.a.lat-position.lat
+    const dx=(segment.b.lon-segment.a.lon)*factor, dy=segment.b.lat-segment.a.lat
+    const len=dx*dx+dy*dy
+    const t=len ? Math.min(1,Math.max(0,-(ax*dx+ay*dy)/len)) : 0
+    const gap=Math.hypot(ax+t*dx,ay+t*dy)*111195
+    if (!best || gap < best.gap) best={gap,segment,along:segment.progress+t*segment.meters}
+  }
+  return best
+}
+function routeBox() {
+  if (!navRoute) return null
+  if (!navRoute.box) {
+    let s=90,w=180,n=-90,e=-180
+    for (const {a,b} of navRoute.segments) for (const p of [a,b]) {
+      s=Math.min(s,p.lat); n=Math.max(n,p.lat); w=Math.min(w,p.lon); e=Math.max(e,p.lon)
+    }
+    navRoute.box=[s-.002,w-.003,n+.002,e+.003]
+  }
+  return navRoute.box
+}
+function computeRouteHazards() {
+  if (!navRoute?.segments?.length) { routeHazards = []; showNextHazard(); return }
+  const [s,w,n,e] = routeBox()
+  const items = [...reports.filter(item => item.expires > Date.now() && !ownReports.has(item.id)), ...routeCameras]
+  const found = []
+  for (const item of items) {
+    if (item.lat < s || item.lat > n || item.lon < w || item.lon > e) continue
+    const hit = nearestOnRoute(item, navRoute.segments)
+    if (!hit || hit.gap > (item.kind === 'fixed' ? 45 : 40)) continue
+    // Raportet me drejtim: injoro ato që janë për anën tjetër të rrugës
+    if (item.kind !== 'fixed' && Number.isFinite(item.heading) && item.heading < 360 &&
+        difference(item.heading, bearing(hit.segment.a, hit.segment.b)) > 100) continue
+    found.push({item, along: hit.along})
+  }
+  found.sort((x,y) => x.along - y.along)
+  routeHazards = found
+  showNextHazard()
+}
+function showNextHazard() {
+  if (!navHazards) return
+  if (!navRoute) { navHazards.textContent = ''; return }
+  if (navigating) {
+    const next = routeHazards.find(h => isRadarKind(h.item) && h.along - navProgress > -25)
+    navHazards.dataset.clear = String(!next)
+    navHazards.textContent = next
+      ? (next.item.kind === 'fixed' ? routeText.nextFixed : next.item.kind === 'suspect' ? routeText.nextSuspect : routeText.nextRadar) + describeDistance(Math.max(0, next.along - navProgress))
+      : routeText.noneAhead
+    return
+  }
+  const radars = routeHazards.filter(h => !h.item.kind || h.item.kind === 'radar').length
+  const fixedCount = routeHazards.filter(h => h.item.kind === 'fixed').length
+  const suspects = routeHazards.filter(h => h.item.kind === 'suspect').length
+  const police = routeHazards.filter(h => h.item.kind === 'police').length
+  const others = routeHazards.length - radars - fixedCount - suspects - police
+  const parts = []
+  if (radars) parts.push(routeText.radar(radars))
+  if (fixedCount) parts.push(routeText.fixed(fixedCount))
+  if (suspects) parts.push(routeText.suspect(suspects))
+  if (police) parts.push(routeText.police(police))
+  if (others) parts.push(routeText.other(others))
+  navHazards.dataset.clear = String(!parts.length)
+  navHazards.textContent = parts.length ? '⚠ ' + parts.join(' · ') + routeText.onRoute : routeText.none
+}
+async function loadRouteCameras(coordinates) {
+  const token = ++routeCameraToken
+  routeCameras = []
+  const step = Math.max(1, Math.ceil(coordinates.length / 4000))
+  const path = coordinates.filter((_,i) => i % step === 0 || i === coordinates.length-1)
+    .map(([lon,lat]) => [Number(lon.toFixed(5)), Number(lat.toFixed(5))])
+  try {
+    const response = await fetch('/route-cameras', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path}), signal:AbortSignal.timeout(9000)})
+    if (!response.ok) throw Error()
+    const rows = await response.json()
+    if (token !== routeCameraToken) return
+    routeCameras = rows.map(({lat,lon,kind,limit}) => ({lat,lon,id:currentFixedPrefix+lat+':'+lon,kind:'fixed',camKind:kind||'speed',limit:limit||null}))
+    computeRouteHazards()
+    syncMap3d()
+    checkAlerts()
+  } catch {}
+}
+function routeAlert() {
+  if (!navigating || !navRoute || !current || !accurate || watch === undefined) return null
+  const next = routeHazards.find(h => h.along - navProgress > -25 && h.along - navProgress <= (window.RK_SET ? window.RK_SET().alertM : 3000))
+  if (!next) return null
+  return {item: next.item, meters: Math.max(0, next.along - navProgress), matched: true}
+}
+function autoReroute() {
+  if (rerouting) return true
+  if (!navRoute || !current || Date.now() - lastReroute < 20000) return false
+  rerouting = true
+  lastReroute = Date.now()
+  const target = navRoute.target
+  requestRoute(current, target).then(route => {
+    rerouting = false
+    if (!navigating || navRoute?.target !== target) return
+    saveRoute(route, target)
+    updateNavigation()
+    syncMap3d()
+  }).catch(() => {}).finally(() => { rerouting = false })
+  return true
+}
+
+function rkView() {
+  try { const v = JSON.parse(localStorage.getItem('rk-view') || 'null'); if (v && Number.isFinite(v.b) && Number.isFinite(v.p)) return v } catch {}
+  return {b:0, p:60}
+}
+function createMap3d() {
+  if (map3d) return
+  const provider = window.NoowMapProvider
+  const engine = provider?.engine() || window.maplibregl
+  if (!engine) return
+  const primary = provider?.state === 'mapbox'
+  const standard = primary && provider.variant==='standard'
+  const c = following && dv?.shown ? {lng:dv.shown.lon,lat:dv.shown.lat} :
+    map ? map.getCenter() : {lat:42.6,lng:20.9}
+  try {
+    map3d = new engine.Map({container:map3dEl, ...(provider?.options() || {style:window.RK_STYLE(),attributionControl:false}),
+      center:[c.lng,c.lat], zoom:following && dv?.shown?dv.zoom:map ? Math.max(1,map.getZoom()-1) : 9,
+      pitch:Math.min(75,Math.max(0,rkView().p)), bearing:rkView().b,maxPitch:75})
+  } catch {
+    map3d = undefined
+    if(primary){provider.disable('Mapbox cannot start'); map3dEl.replaceChildren(); createMap3d()}
+    return
+  }
+  const instance=map3d
+  instance.__noowEngine=engine
+  instance.__noowMapbox=primary
+  instance.__noowStandard=standard
+  map3dEl.dataset.provider=primary?'mapbox':'openfreemap'
+  map3dEl.dataset.style=primary?(standard?'standard-dusk':'dark'):window.RK_THEME()
+  map3dEl.setAttribute('aria-label',primary?(standard?'Mapbox Dusk 3D map':'Mapbox Dark map'):'OpenFreeMap 3D map')
+  // Always show Mapbox's required logo and attribution, including during navigation.
+  try {
+    instance.addControl(new engine.AttributionControl({compact:true,
+      ...(primary?{}:{customAttribution:window.RK_CREDIT})}),primary?'bottom-right':'bottom-left')
+  } catch { mapFallback(instance,'Map attribution could not initialize');return }
+  const addLayer=(def,before)=>instance.addLayer(provider?provider.layer(def,primary,standard):def,primary?undefined:before)
+  const addSource=(id,def)=>{if(!instance.getSource(id))instance.addSource(id,def)}
+  let init3dDone = false, viewListeners = false, overlaysReady=false, baseData=false, tileErrors=0, lastBasemapData=0, lastFeatureProbe=0
+  function markBaseData(e) {
+    if (!window.NoowMapProvider.isBasemapTile(e)) return
+    baseData=true;lastBasemapData=Date.now();tileErrors=0
+    safeInit()
+    revealMap()
+  }
+  function hasBaseFeatures(){
+    if(Date.now()-lastFeatureProbe<400)return false
+    lastFeatureProbe=Date.now()
+    try { return (instance.queryRenderedFeatures()||[]).some(f=>f.source&&!window.NoowMapProvider.isOverlaySource(f.source)) } catch { return false }
+  }
+  function revealMap(){
+    if (map3d!==instance || !overlaysReady || !map3dOn) return
+    if (!baseData && !hasBaseFeatures()) return
+    if(map3dReady)return
+    clearTimeout(mapLoadTimer)
+    map3dReady=true
+    window.RK_VISIBLE_GL=true
+    document.querySelector('#noow-map-health').hidden=true
+    map3dRouteRef=null
+    map3dEl.hidden=false
+    map3dEl.classList.remove('rk-loading')
+    instance.resize()
+    syncMap3d()
+    followMap3d(true)
+  }
+  instance.on('sourcedata',markBaseData)
+  instance.on('idle',()=>{safeInit();revealMap()})
+  instance.on('render',()=>{if(init3dDone&&!map3dReady)revealMap()})
+
+  const init3d = () => {
+    if (init3dDone || map3d!==instance || !instance.isStyleLoaded()) return
+    init3dDone = true
+    // Do not clear the timer until overlays are successfully installed.
+    map3dPinsKey = '' 
+    if (!primary) try { map3d.setLayoutProperty('radar-buildings-3d','visibility','visible') } catch {}
+    // remember the angle you turned the map to (not while the radar screen steers it)
+    const saveView = () => { try { if (!following && !driveLive() && !navigating && map3d) localStorage.setItem('rk-view', JSON.stringify({b: +map3d.getBearing().toFixed(1), p: +map3d.getPitch().toFixed(1)})) } catch {} }
+    if(!viewListeners){map3d.on('rotateend', saveView);map3d.on('pitchend', saveView);viewListeners=true}
+    // live traffic: green = free, orange = slow, red = jam (TomTom vector lines: few downloads, sharp at any zoom)
+    try {
+      const tk = (window.RADAR_CONFIG || {}).tomtomKey
+      if (tk) {
+        const base = 'https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?trafficLevelStep=0.1&key=' + encodeURIComponent(tk)
+        const firstSym = primary?null:(map3d.getStyle().layers || []).find(l => l.type === 'symbol')
+        addSource('rk-traffic', {type:'vector', tiles:[base], minzoom:6, maxzoom:14, attribution:'© TomTom'})
+        const side = ['==', ['get', 'traffic_road_coverage'], 'one_side']
+        addLayer({id:'rk-traffic', type:'line', source:'rk-traffic', 'source-layer':'Traffic flow', minzoom:9,
+          filter:['any', ['has', 'traffic_level'], ['has', 'road_closure']],
+          layout:{'line-cap':'round', 'line-join':'round'},
+          paint:{
+            'line-color':['case', ['has', 'road_closure'], '#7a0d12',
+              ['<', ['to-number', ['get', 'traffic_level'], 1], .35], '#e8262b',
+              ['<', ['to-number', ['get', 'traffic_level'], 1], .7], '#ff9d1c', '#27c25a'],
+            'line-width':['interpolate', ['linear'], ['zoom'], 9, 2, 13, 3.5, 16, 7, 19, 13],
+            'line-offset':['interpolate', ['linear'], ['zoom'], 9, ['case', side, 1, 0], 13, ['case', side, 2, 0], 16, ['case', side, 4.5, 0], 19, ['case', side, 8, 0]],
+            'line-opacity':.85}}, firstSym ? firstSym.id : undefined)
+        if (!map3d.__rkTrafficTimer) map3d.__rkTrafficTimer = setInterval(() => {
+          if (document.visibilityState !== 'visible') return
+          const src = map3d && map3d.getSource('rk-traffic')
+          if (src && src.setTiles) src.setTiles([base + '&t=' + Math.floor(Date.now() / 300000)])
+        }, 300000)
+      }
+    } catch {}
+    addSource('rk-route',{type:'geojson',data:emptyGeo})
+    addLayer({id:'rk-route-casing',type:'line',source:'rk-route',layout:{'line-join':'round','line-cap':'round'},
+      paint:{'line-color':'#0b2a55','line-width':['interpolate',['linear'],['zoom'],8,5,18,24]}})
+    addLayer({id:'rk-route',type:'line',source:'rk-route',layout:{'line-join':'round','line-cap':'round'},
+      paint:{'line-color':'#1e90ff','line-width':['interpolate',['linear'],['zoom'],8,4,18,22],'line-opacity':.95}})
+    try {
+      const c = document.createElement('canvas'); c.width = 40; c.height = 40
+      const g = c.getContext('2d'); g.strokeStyle = '#ffffff'; g.lineWidth = 6; g.lineCap = 'round'; g.lineJoin = 'round'
+      g.beginPath(); g.moveTo(13, 9); g.lineTo(26, 20); g.lineTo(13, 31); g.stroke()
+      if (!map3d.hasImage('rk-chev')) map3d.addImage('rk-chev', g.getImageData(0, 0, 40, 40), {pixelRatio:2})
+      addLayer({id:'rk-route-arrows',type:'symbol',source:'rk-route',layout:{'symbol-placement':'line','symbol-spacing':['interpolate',['linear'],['zoom'],12,40,18,70],
+        'icon-image':'rk-chev','icon-size':['interpolate',['linear'],['zoom'],12,.6,18,1.25],'icon-rotation-alignment':'map','icon-pitch-alignment':'map','icon-allow-overlap':true,'icon-ignore-placement':true},
+        paint:{'icon-opacity':.95}})
+    } catch {}
+    addSource('rk-pins',{type:'geojson',data:emptyGeo})
+    addLayer({id:'rk-pins-halo',type:'circle',source:'rk-pins',filter:['==',['get','radar'],true],
+      paint:{'circle-radius':['interpolate',['linear'],['zoom'],8,9,18,30],'circle-color':['get','color'],'circle-opacity':.28,'circle-pitch-alignment':'map'}})
+    addLayer({id:'rk-pins',type:'circle',source:'rk-pins',
+      paint:{'circle-radius':['interpolate',['linear'],['zoom'],8,5,16,11],'circle-color':['get','color'],
+        'circle-stroke-color':'#fff4ef','circle-stroke-width':2,'circle-pitch-alignment':'viewport'}})
+    try { if (map3d.getLayer('rk-traffic')) map3d.moveLayer('rk-traffic', map3d.getLayer('rk-route-arrows') ? 'rk-route-arrows' : 'rk-pins-halo') } catch {}
+    if(!map3d.getLayer('rk-pins')||!map3d.getLayer('rk-route'))throw Error('Map overlays unavailable')
+    overlaysReady=true
+    // Style and overlays are not proof the streets arrived. Keep the raster map visible until real basemap data is received.
+    revealMap()
+  }
+  const safeInit=()=>{try{init3d()}catch{if(map3d===instance)mapFallback(instance,'Could not load map overlays')}}
+  map3d.__init3d = safeInit
+  map3d.__noowSetStyle = style => {
+    if(primary)return
+    init3dDone = false; overlaysReady=false; baseData=false; lastFeatureProbe=0; map3dReady = false; window.RK_VISIBLE_GL=false; map3dEl.classList.add('rk-loading')
+    clearTimeout(mapLoadTimer)
+    map3d.setStyle(style, {diff:false})
+    mapLoadTimer = setTimeout(()=>mapFallback(instance,'Map style timed out'),18000)
+  }
+  map3d.on('load', safeInit)
+  map3d.on('style.load', safeInit)
+  map3d.on('styledata', safeInit)
+  map3d.on('webglcontextlost', () => mapFallback(instance,'Graphics context lost'))
+  map3d.on('error',e=>{
+    if(map3d!==instance || provider?.isOverlaySource(e?.sourceId))return
+    if(primary&&provider.isAccessError(e)){queueMicrotask(()=>mapFallback(instance,provider.accessFailure(e)));return}
+    if(provider?.isBasemapError(e)){
+      tileErrors++
+      if(tileErrors>=3&&baseData&&Date.now()-lastBasemapData>12000){
+        queueMicrotask(()=>mapFallback(instance,'Map tiles unavailable'))
+      }
+    }
+  })
+  map3d.on('dragstart', event => { if (event.originalEvent) pauseFollowForGesture() })
+  map3d.on('rotatestart', event => { if (event.originalEvent) pauseFollowForGesture() })
+  mapLoadTimer = setTimeout(()=>mapFallback(instance,primary?'Mapbox tiles unavailable':'Map tiles unavailable'),primary?28000:18000)
+  map3d.on('moveend', () => {
+    if (map3d!==instance || !map3dOn || following || !map) return
+    const c = map3d.getCenter()
+    syncingFrom3d = true
+    try { map.setView([c.lat,c.lng], Math.min(19,Math.max(2,Math.round(map3d.getZoom()+1))), {animate:false}) }
+    finally { syncingFrom3d = false }
+  })
+  map3d.on('click','rk-pins', event => {
+    const hit = event.features?.[0]
+    if (!hit || map3d!==instance) return
+    map3dPopup?.remove()
+    map3dPopup = new engine.Popup({closeButton:true}).setLngLat(hit.geometry.coordinates)
+      .setText(hit.properties.label).addTo(map3d)
+  })
+  map3d.on('mouseenter','rk-pins',() => { map3d.getCanvas().style.cursor = 'pointer' })
+  map3d.on('mouseleave','rk-pins',() => { map3d.getCanvas().style.cursor = '' })
+}
+function syncMap3d() {
+  if (!map3dOn || !map3dReady || !map3d) return
+  const features = [], seen = new Set()
+  const add = (item,color,label,radar) => {
+    const key = item.lat.toFixed(5)+':'+item.lon.toFixed(5)+':'+color
+    if (seen.has(key)) return
+    seen.add(key)
+    features.push({type:'Feature',geometry:{type:'Point',coordinates:[item.lon,item.lat]},properties:{color,label,radar}})
+  }
+  for (const item of reports) {
+    if (item.expires <= Date.now() || (kindFilter.value && (item.kind || 'radar') !== kindFilter.value)) continue
+    const type = category(item)
+    const road = item.road ? item.road.charAt(0).toUpperCase()+item.road.slice(1) : ''
+    add(item, type.color, road ? type.label+' · '+road : type.label, !item.kind || item.kind === 'radar' || item.kind === 'suspect')
+  }
+  fixedLayer?.eachLayer(layer => { const {lat,lng} = layer.getLatLng(); add({lat,lon:lng},'#b64624',threeStatus.camera,true) })
+  for (const item of routeCameras) add(item,'#b64624',threeStatus.camera,true)
+  for (const item of fixedNearby) add(item,'#b64624',threeStatus.camera,true)
+  if (destination && destinationPin && map.hasLayer(destinationPin))
+    add(destination,'#59a0ed',destination.label || threeStatus.destination,false)
+  const pinsKey = JSON.stringify(features)
+  if (pinsKey !== map3dPinsKey) { map3dPinsKey = pinsKey; map3d.getSource('rk-pins')?.setData({type:'FeatureCollection',features}) }
+  const line = routeLine && map.hasLayer(routeLine) ? routeLine : null
+  if (line !== map3dRouteRef) {
+    map3dRouteRef = line
+    const coordinates = line ? line.getLatLngs().map(({lat,lng}) => [lng,lat]) : []
+    map3d.getSource('rk-route')?.setData(coordinates.length > 1
+      ? {type:'Feature',geometry:{type:'LineString',coordinates},properties:{}} : emptyGeo)
+  }
+  if (current && watch !== undefined) {
+    if (!map3dCar) {
+      const element = document.createElement('div')
+      element.className = 'radar-3d-user'
+      const car = document.createElement('span')
+      car.className = 'user-car'
+      element.append(car)
+      const shown = dv?.shown || current
+      map3dCar = new (map3d.__noowEngine || window.maplibregl).Marker({element,anchor:'center',rotationAlignment:'viewport',pitchAlignment:'viewport'})
+        .setLngLat([shown.lon,shown.lat]).addTo(map3d)
+    }
+    if (dv?.shown) moveMapArrow(dv.shown)
+  } else {
+    map3dCar?.remove()
+    map3dCar = undefined
+  }
+}
+function mapFallback(instance=map3d,why='Map unavailable') {
+  if(!instance||instance!==map3d)return
+  const primary=instance.__noowMapbox
+  const keepOn=map3dOn
+  if (!primary && window.RK_BASEMAP === 'satelit' && window.RK_ARC_FAIL) { window.RK_ARC_FAIL('Satellite unavailable'); return }
+  map3dReady = false
+  window.RK_VISIBLE_GL=false
+  map3dEl.classList.add('rk-loading')
+  clearTimeout(mapLoadTimer)
+  map3d=undefined;map3dRouteRef=null;map3dPinsKey=''
+  try { map3dCar?.remove();map3dPopup?.remove();if(instance.__rkTrafficTimer)clearInterval(instance.__rkTrafficTimer);instance.remove() }catch{}
+  map3dCar=undefined;map3dPopup=undefined
+  if(primary){
+    const provider=window.NoowMapProvider
+    const classic=instance.__noowStandard && /style timed out|overlays unavailable/i.test(why) && provider?.retryClassic()
+    if(!classic)provider?.disable(why)
+    map3dEl.dataset.provider=classic?'mapbox':'fallback'
+    if(keepOn) {
+      mapboxFailedShown=true
+      showMapFeedback(classic?'Trying Mapbox Dark…':'Mapbox unavailable. Loading the backup map.')
+      set3D(true)
+    }
+  }else {
+    set3D(false)
+    map3dEl.dataset.provider='basic';map3dEl.dataset.style='basic'
+    if(keepOn)showMapFeedback('Street map unavailable. Using the basic map.')
+  }
+  if (dv?.shown) drawMotion(dv.shown,true)
+}
+
+function followMap3d(force = false) {
+  if (!map3dOn || !map3dReady || !map3d || !current || watch === undefined || !following) return
+  if (force) {
+    dv.zoom = Math.max(2, Math.min(19.5, dv.zoom || (accurate ? 18.25 : 14)))
+    if (dv.shown) drawMotion(dv.shown, true)
+  }
+  if (!dv.shown) driveFix()
+}
+window.RK_MAP_STATUS=()=>{
+  const p=window.NoowMapProvider
+  const visible=map3dOn&&map3dReady&&map3d&&!map3dEl.hidden
+  const active=visible?(map3d.__noowStandard?'Mapbox Standard · Dusk 3D':map3d.__noowMapbox?'Mapbox Dark (backup style)':'OpenFreeMap · '+window.RK_THEME()+' 3D'):'Basic street map (2D)'
+  return active+(p?.state==='pending'?' · Mapbox loading':p?.state==='mapbox'&&!visible&&map3dOn?' · Mapbox tiles loading':p?.reason?' · '+p.reason:'')
+}
+function set3D(on) {
+  if (on && !window.maplibregl && !window.mapboxgl) { showMapFeedback(routeText.noGl); return }
+  map3dOn = on
+  view3dButton.setAttribute('aria-pressed', String(on))
+  map3dEl.hidden = !on
+  map3dEl.classList.toggle('rk-loading',on && !map3dReady)
+  if (on) {
+    const provider=window.NoowMapProvider
+    if (provider?.state==='pending') {
+      if(!mapProviderWaiting){mapProviderWaiting=true;provider.ready.then(()=>{mapProviderWaiting=false;if(map3dOn)set3D(true)})}
+      return
+    }
+    createMap3d()
+    if(provider?.state==='fallback'&&!mapboxFailedShown){mapboxFailedShown=true;showMapFeedback('Mapbox unavailable. Showing the backup map.')}
+    if (!map3d) { map3dOn = false; map3dEl.hidden = true; view3dButton.setAttribute('aria-pressed','false'); showMapFeedback(routeText.noGl); return }
+    if (map && !(following && current && watch !== undefined)) {
+      const c = map.getCenter()
+      map3d.jumpTo({center:[c.lng,c.lat], zoom:Math.max(1,map.getZoom()-1),padding:{top:0,bottom:0,left:0,right:0}})
+    }
+    requestAnimationFrame(() => { if (!map3dOn || !map3d || !map3dReady) return; map3dEl.hidden = false; map3dEl.classList.remove('rk-loading'); window.RK_VISIBLE_GL=true; map3d.resize(); syncMap3d(); followMap3d(true) })
+  } else {
+    window.RK_VISIBLE_GL=false
+    map3dPopup?.remove()
+    if (map3d && map) {
+      const c = following && dv?.shown ? {lat:dv.shown.lat,lng:dv.shown.lon} : map3d.getCenter()
+      map.setView([c.lat,c.lng], Math.min(19,Math.max(2,Math.round(map3d.getZoom()+1))), {animate:false})
+      map.invalidateSize({pan:false})
+    }
+  }
+}
+function onNavigatingChange(active) {
+  if (active && !map3dOn) set3D(true)
+  if (!map3d) return
+  setTimeout(() => {
+    map3d?.resize()
+    if (map3dOn && dv?.shown && following) drawMotion(dv.shown, true)
+  }, 80)
+}
+view3dButton.onclick = () => {
+  const on = !map3dOn
+  setPreference('rk-3d', on ? '1' : '0')
+  set3D(on)
+}
+locationButton.addEventListener('click', () => followMap3d(true))
+map?.on('moveend', () => {
+  if (syncingFrom3d || !map3dOn || !map3d || following) return
+  const c = map.getCenter()
+  map3d.jumpTo({center:[c.lng,c.lat], zoom:Math.max(1,map.getZoom()-1),padding:{top:0,bottom:0,left:0,right:0}})
+})
+window.addEventListener('resize', () => { if (map3dOn) map3d?.resize() })
+set3D(true)
+
+
+// ===== Zbulimi automatik: frenime të forta → radar i mundshëm, ndalesa në kolonë → kontroll i mundshëm =====
+var smartText = {"on":"Auto-detection: On","off":"Auto-detection: Off"}
+var smartOn = getPreference('rk-smart') !== '0'
+var speedLog = [], brakeCandidate = null, stopEvent = null, lastFast = 0, lastHeading = NaN
+var lastSignal = {brake: 0, stop: 0}
+var smartButton = document.querySelector('#smart-toggle')
+var speedBubble = document.querySelector('#speed-bubble'), speedPrev = null
+function speedSample(coords) {
+  if (!speedBubble || !current) return
+  if (!accurate) { speedBubble.hidden = true; return }
+  const now = Date.now()
+  let v = Number.isFinite(coords.speed) && coords.speed >= 0 ? coords.speed : null
+  if (v === null && speedPrev && now - speedPrev.t >= 700) v = distance(speedPrev, current) / ((now - speedPrev.t) / 1000)
+  if (!speedPrev || now - speedPrev.t >= 700) speedPrev = {t: now, lat: current.lat, lon: current.lon}
+  if (v === null || v > 70) return
+  speedBubble.hidden = false
+  speedBubble.querySelector('span').textContent = String(Math.round(v * 3.6))
+  driveSpeed(Math.round(v * 3.6))
+}
+function showSmart() {
+  if (!smartButton) return
+  smartButton.textContent = smartOn ? smartText.on : smartText.off
+  smartButton.setAttribute('aria-pressed', String(smartOn))
+}
+if (smartButton) smartButton.onclick = () => {
+  smartOn = !smartOn
+  setPreference('rk-smart', smartOn ? '1' : '0')
+  speedLog = []; brakeCandidate = null; stopEvent = null
+  showSmart()
+}
+showSmart()
+function sendSignal(kind, spot) {
+  if (!Number.isFinite(spot.heading)) return
+  const road = roadFix && distance(roadFix, spot) < 90 && roadFix.road !== unknownRoad ? roadFix.road : null
+  fetch('/signals', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({lat: spot.lat, lon: spot.lon, heading: (spot.heading % 360 + 360) % 360, kind, device, road})})
+    .then(response => response.ok ? response.json() : null)
+    .then(result => { if (result?.created) void refresh() })
+    .catch(() => {})
+}
+function smartSample(coords) {
+  if (!smartOn || servicePaused || !accurate || watch === undefined || !current) return
+  const now = Date.now()
+  const spot = {lat: current.lat, lon: current.lon}
+  const last = speedLog[speedLog.length - 1]
+  let speed = Number.isFinite(coords.speed) && coords.speed >= 0 ? coords.speed : null
+  if (speed === null && last) {
+    if (now - last.t < 700) return
+    speed = distance(last, spot) / ((now - last.t) / 1000)
+  }
+  speedLog.push({t: now, speed, lat: spot.lat, lon: spot.lon})
+  while (speedLog.length && now - speedLog[0].t > 180000) speedLog.shift()
+  if (speed === null || speed > 70) return
+  const kmh = speed * 3.6
+  if (Number.isFinite(current.heading) && kmh > 10) lastHeading = current.heading
+  if (kmh >= 40) lastFast = now
+  // Frenim i fortë: prej 60+ km/h bie së paku 20 km/h brenda 8 sekondave, por nuk ndalet (jo semafor)
+  const peak = Math.max(...speedLog.filter(sample => now - sample.t <= 8000 && sample.speed !== null && sample.speed <= 70).map(sample => sample.speed * 3.6))
+  if (!brakeCandidate && peak >= 60 && peak - kmh >= 20 && kmh >= 30 && now - lastSignal.brake > 90000)
+    brakeCandidate = {t: now, lat: spot.lat, lon: spot.lon, heading: lastHeading}
+  if (brakeCandidate) {
+    if (kmh < 15) brakeCandidate = null
+    else if (now - brakeCandidate.t >= 20000) {
+      lastSignal.brake = now
+      sendSignal('brake', brakeCandidate)
+      brakeCandidate = null
+    }
+  }
+  // Ndalesë në kolonë: pas vozitjes 40+ km/h, qëndron nën 7 km/h 45 s – 15 min dhe pastaj vazhdon rrugën
+  if (kmh < 7) {
+    if (!stopEvent && lastFast && now - lastFast <= 180000)
+      stopEvent = {t: now, lat: spot.lat, lon: spot.lon, heading: lastHeading}
+  } else if (stopEvent && kmh >= 25) {
+    const stopped = now - stopEvent.t
+    if (stopped >= 45000 && stopped <= 900000 && now - lastSignal.stop > 300000) {
+      lastSignal.stop = now
+      sendSignal('stop', stopEvent)
+    }
+    stopEvent = null
+  }
+  if (stopEvent && now - stopEvent.t > 900000) stopEvent = null
+  // Ngadalësim pa ndalur: pas vozitjes 50+ km/h, makina ecën 15+ km/h më ngadalë (por mbi 12 km/h) për 25 s
+  const cruiseSamples = speedLog.filter(sample => now - sample.t >= 30000 && now - sample.t <= 90000 && sample.speed !== null && sample.speed <= 70)
+  const cruise = cruiseSamples.length >= 8 ? cruiseSamples.reduce((sum, sample) => sum + sample.speed, 0) / cruiseSamples.length * 3.6 : 0
+  if (window.__rkSlow && (kmh < 12 || kmh > window.__rkSlow.cruise - 8)) window.__rkSlow = null
+  if (!window.__rkSlow && cruise >= 50 && kmh >= 12 && kmh <= cruise - 15)
+    window.__rkSlow = {t: now, lat: spot.lat, lon: spot.lon, heading: lastHeading, cruise}
+  if (window.__rkSlow && now - window.__rkSlow.t >= 25000 && now - (lastSignal.slow || 0) > 300000) {
+    lastSignal.slow = now
+    sendSignal('slow', window.__rkSlow)
+    window.__rkSlow = null
+  }
+}
+
+
+// ===== Ekrani i radarit: shigjetë e madhe, e gjelbër kur rruga është e lirë, e kuqe kur ka radar =====
+var driveText = {"btn":"Screen","aria":"Radar screen","clear":"Road clear","radar":"SPEED TRAP","fixed":"FIXED CAMERA","suspect":"POSSIBLE TRAP","police":"POSSIBLE POLICE","other":"CAUTION","exit":"Exit","kmh":"km/h","note":"Keep the screen on. The alarm also sounds.","test":"Test alert","spoken":"Reported speed trap ahead"}
+var driveEl = document.querySelector('#drive-mode'), driveButton = document.querySelector('#drive-open')
+var driveLock = null, driveOn = false
+async function keepAwake() {
+  if(window.RK_MOBILITY){window.RK_MOBILITY.keepAwake();return}
+  if (!driveOn || document.visibilityState !== 'visible') return
+  try { driveLock = await navigator.wakeLock?.request('screen') } catch {}
+}
+function setDrive(on) {
+  if (on === driveOn) return
+  driveOn = on
+  try { on ? sessionStorage.setItem('rk-drive', '1') : sessionStorage.removeItem('rk-drive') } catch {}
+  if (on) {
+    dv.was3d = map3dOn
+    if (!map3dOn && window.maplibregl) set3D(true)
+    setFollowing(true)
+  } else {
+    if (!dv.was3d && map3dOn && !navigating) set3D(false)
+    else if (map3d && map3dOn && following && dv.shown) drawMotion(dv.shown,true)
+  }
+  driveCenterButton.hidden = true
+  driveEl.hidden = !on
+  driveButton?.setAttribute('aria-pressed', String(on))
+  document.body.classList.toggle('drive-on', on)
+  setTimeout(() => { try { map?.invalidateSize({pan:false}); map3d?.resize(); followMap3d?.(true) } catch {} }, 60)
+  if (on && current && map && !map3dOn) map.setView([current.lat, current.lon], Math.max(map.getZoom(), 18), {animate:false})
+  if (on) { void keepAwake(); driveModeUpdate(activeAlert ? lastDriveEvent : null); if (dv.shown) drawMotion(dv.shown,true) }
+  else { try { driveLock?.release() } catch {} driveLock = null; window.RK_MOBILITY?.keepAwake() }
+}
+window.RK_SET_DRIVE = setDrive
+var lastDriveEvent = null
+var driveTesting = false
+function driveModeUpdate(event, test) {
+  if (!test) lastDriveEvent = event
+  if (!driveOn || !driveEl || (driveTesting && !test)) return
+  const title = driveEl.querySelector('#dm-title'), dist = driveEl.querySelector('#dm-distance')
+  if (!event && corrBanner(title, dist)) return
+  if (!event) {
+    driveEl.dataset.state = 'clear'
+    title.textContent = driveText.clear
+    dist.textContent = ''
+    return
+  }
+  const kind = event.item.kind || 'radar'
+  const danger = kind === 'radar' || kind === 'fixed' || kind === 'suspect' || kind === 'police'
+  driveEl.dataset.state = danger ? 'radar' : 'other'
+  title.textContent = kind === 'fixed' ? camTitle(event.item) : kind === 'suspect' ? driveText.suspect :
+    kind === 'police' ? driveText.police : kind === 'radar' ? driveText.radar : category(event.item).label.toUpperCase()
+  dist.textContent = Math.round(event.meters) + " m"
+}
+function driveSpeed(kmh) {
+  const el = driveEl?.querySelector('#dm-speed span')
+  if (el) el.textContent = String(kmh)
+}
+if (driveButton) driveButton.onclick = () => setDrive(true)
+document.querySelector("#noow-screen-toggle").onclick=()=>setDrive(!driveOn)
+driveEl?.querySelector('#dm-test')?.addEventListener('click', async event => {
+  const button = event.currentTarget
+  if (driveTesting) return
+  driveTesting = true
+  button.disabled = true
+  try { await playTones(1, false, driveText.spoken) } catch {}
+  let meters = 1000
+  const fake = {item: {kind: 'radar', id: 'test'}, meters}
+  driveModeUpdate(fake, true)
+  const timer = setInterval(() => {
+    meters -= 100
+    if (meters < 0) {
+      clearInterval(timer)
+      driveTesting = false
+      button.disabled = false
+      driveModeUpdate(lastDriveEvent, true)
+      return
+    }
+    fake.meters = meters
+    driveModeUpdate(fake, true)
+    if (meters === 200) void playTones(1, false, driveText.spoken).catch(() => {})
+  }, 800)
+})
+driveEl?.querySelector('#dm-exit')?.addEventListener('click', () => {window.RK_MOBILITY?.manualExit();setDrive(false)})
+document.addEventListener('visibilitychange', () => { if (driveOn || window.RK_MOBILITY) void keepAwake() })
+
+// ===== v118: one GPS motion controller for the normal map, driving and navigation =====
+var dv = {motion:NoowMotion.create(),raf:0,shown:null,zoom:18.25,touch:false,lastTouch:0,gesturePaused:false,was3d:false,lastPaint:0,lastMirror:0,cameraBearing:null}
+var driveCenterButton = document.querySelector('#dm-center')
+function rkUseCompass() { return Number.isFinite(window.RK_COMPASS) && window.RK_FLAT === true && Date.now() - (window.RK_DRIVEN_AT || 0) > 300000 }
+function driveLive() { return Boolean((driveOn || navigating) && map3dOn && map3d && map3dReady && current && watch !== undefined) }
+function driveFix(accuracy) {
+  if (!current || watch === undefined) return
+  const now=performance.now()
+  if (!dv.motion.push({...current,accuracy:Number.isFinite(accuracy)?accuracy:(accurate?25:100),compass:rkUseCompass()},now)) return
+  if (!dv.raf) dv.raf=requestAnimationFrame(driveFrame)
+}
+function moveMapArrow(s) {
+  if (!map3dCar || !map3d) return
+  map3dCar.setLngLat([s.lon,s.lat])
+  // Viewport rotation is computed against the actual map bearing; no extra CSS rotation.
+  map3dCar.setRotation(NoowMotion.delta(map3d.getBearing(),s.bearing))
+}
+function driveCamera(s) { drawMotion(s,true) }
+function drawMotion(s,force=false) {
+  if (!s || !current || watch === undefined) return
+  if (map3dOn && map3dReady && map3d && !map3dEl.hidden) {
+    if (following && !dv.touch) {
+      if (dv.cameraBearing===null || s.moving || force) dv.cameraBearing=s.bearing
+      const h=map3dEl.clientHeight || innerHeight
+      const lead=.27
+      const pitch=map3d.__noowStandard?60:55
+      map3d.jumpTo({center:[s.lon,s.lat],bearing:dv.cameraBearing,pitch,zoom:dv.zoom,
+        padding:{top:Math.round(h*lead),bottom:0,left:0,right:0}})
+    }
+    moveMapArrow(s)
+    // Leaflet is only the fallback / bounds source. Do not animate the hidden second map each frame.
+    if (map && following && (force || performance.now()-dv.lastMirror>1400)) {
+      dv.lastMirror=performance.now()
+      const c=map.getCenter(), z=Math.max(2,Math.min(19,Math.round(dv.zoom+1)))
+      if (force || NoowMotion.meters({lat:c.lat,lon:c.lng},s)>100 || map.getZoom()!==z)
+        map.setView([s.lat,s.lon],z,{animate:false})
+    }
+  } else if (map) {
+    if (following && !dv.touch) {
+      const z=map.getZoom(), p=map.project([s.lat,s.lon],z)
+      if (navigating) p.y-=Math.round(map.getSize().y*.12)
+      map.panTo(map.unproject(p,z),{animate:false,noMoveStart:true})
+    }
+    marker?.setLatLng([s.lat,s.lon])
+    marker?.getElement()?.querySelector('.user-car')?.style.setProperty('--car-heading',s.bearing+'deg')
+  }
+}
+function driveFrame(now) {
+  dv.raf=0
+  if (!current || watch===undefined || document.visibilityState==='hidden') return
+  const s=dv.motion.frame(now)
+  if (!s) return
+  if (!s.active || now-dv.lastPaint>=30) {
+    dv.lastPaint=now; dv.shown=s; drawMotion(s)
+  }
+  if (s.active) dv.raf=requestAnimationFrame(driveFrame)
+}
+function pauseFollowForGesture() {
+  setFollowing(false); dv.gesturePaused=true; dv.lastTouch=Date.now()
+}
+function driveTouch(on) {
+  dv.touch=on; dv.lastTouch=Date.now()
+  if (!on && following && dv.shown && !map3d?.isZooming?.()) drawMotion(dv.shown,true)
+}
+for (const el of [map3dEl,map?.getContainer()].filter(Boolean)) {
+  el.addEventListener('touchstart',()=>driveTouch(true),{passive:true})
+  el.addEventListener('touchend',e=>{if(!e.touches || !e.touches.length) driveTouch(false)},{passive:true})
+  el.addEventListener('touchcancel',()=>driveTouch(false),{passive:true})
+  el.addEventListener('mousedown',()=>driveTouch(true))
+}
+addEventListener('mouseup',()=>{if(dv.touch)driveTouch(false)})
+map?.on('zoomstart',()=>map.getContainer().classList.add('rk-zooming'))
+map?.on('zoomend',()=>setTimeout(()=>map.getContainer().classList.remove('rk-zooming'),60))
+function driveHookMap() {
+  try { if(map3d && !map3dReady && map3d.isStyleLoaded()) map3d.__init3d?.() } catch {}
+  if (!map3d || map3d.__rkDrive) return
+  map3d.__rkDrive=true
+  map3d.on('zoomend',e=>{
+    if(e.originalEvent) {
+      dv.zoom=Math.min(19,Math.max(10,map3d.getZoom()))
+      dv.lastTouch=Date.now()
+    }
+  })
+  map3d.on('rotate',()=>{if(!following && dv.shown)moveMapArrow(dv.shown)})
+}
+setInterval(()=>{
+  driveHookMap()
+  // Only a deliberate pan/rotation is temporary. Destination/route previews stay open.
+  if(dv.gesturePaused && !following && !dv.touch && dv.shown?.moving && Date.now()-dv.lastTouch>10000) {
+    setFollowing(true); drawMotion(dv.shown,true)
+  }
+  driveCenterButton.hidden=!(driveOn && !following)
+},500)
+function changeNoowZoom(step) {
+  if(map3dOn && map3dReady && map3d && !map3dEl.hidden){
+    const next=Math.max(2,Math.min(19.5,(following&&dv.shown?dv.zoom:map3d.getZoom())+step))
+    dv.zoom=next
+    if(following && dv.shown && current && watch!==undefined) drawMotion(dv.shown,true)
+    else map3d.easeTo({zoom:next,duration:180})
+  }else if(map){
+    const next=Math.max(2,Math.min(19,map.getZoom()+step))
+    dv.zoom=Math.max(2,Math.min(19.5,next-1))
+    map.setZoom(next)
+  }
+}
+document.querySelector('#zoom-in').onclick=()=>changeNoowZoom(1)
+document.querySelector('#zoom-out').onclick=()=>changeNoowZoom(-1)
+driveCenterButton.onclick=()=>{setFollowing(true);dv.lastTouch=0;if(dv.shown)drawMotion(dv.shown,true)}
+locationButton.addEventListener('click',()=>{dv.lastTouch=0;if(dv.shown)drawMotion(dv.shown,true)})
+// The phone switched the screen off or you left the browser: start GPS again and keep the drive screen.
+var hiddenAt = 0
+function gpsWake(event) {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
+  const wasAway = (hiddenAt && Date.now() - hiddenAt > 3000) || (event && event.persisted)
+  hiddenAt = 0
+  if (!wasAway) return
+  const stale = window.RK_LAST_FIX && Date.now() - window.RK_LAST_FIX > 10000
+  if (watch === undefined) startGps()
+  else if (stale) {
+    try { navigator.geolocation.clearWatch(watch) } catch {}
+    watch = undefined
+    startGps()
+  }
+  if (driveOn || window.RK_MOBILITY) void keepAwake()
+}
+document.addEventListener('visibilitychange', gpsWake)
+addEventListener('pageshow', gpsWake)
+// compass: which way the phone points, used while standing or driving slowly
+var compassLast = 0
+function onCompass(e) {
+  let h = null
+  if (Number.isFinite(e.webkitCompassHeading)) h = e.webkitCompassHeading
+  else if (e.absolute && Number.isFinite(e.alpha)) h = (360 - e.alpha) % 360
+  if (h === null) return
+  window.RK_FLAT = Number.isFinite(e.beta) && Number.isFinite(e.gamma) && Math.abs(e.beta) < 40 && Math.abs(e.gamma) < 40
+  const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0
+  h = (h + so + 360) % 360
+  const prev = window.RK_COMPASS
+  window.RK_COMPASS = Number.isFinite(prev) ? (prev + (((h - prev + 540) % 360) - 180) * .3 + 360) % 360 : h
+  const now = Date.now()
+  if (now - compassLast > 250 && current && rkUseCompass() && !(Number.isFinite(current.speed) && current.speed > 2)) {
+    compassLast = now
+    current.heading = window.RK_COMPASS
+    if (dv.motion.turn(window.RK_COMPASS,performance.now()) && !dv.raf) dv.raf=requestAnimationFrame(driveFrame)
+  }
+}
+function startCompass() {
+  if (window.__rkCompass) return
+  window.__rkCompass = true
+  addEventListener('deviceorientationabsolute', onCompass)
+  addEventListener('deviceorientation', onCompass)
+}
+// iPhone asks once for permission, after the first tap
+if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
+  const ask = () => {
+    removeEventListener('touchend', ask); removeEventListener('click', ask)
+    DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') startCompass() }).catch(() => {})
+  }
+  addEventListener('touchend', ask, {passive:true}); addEventListener('click', ask)
+} else startCompass()
+// stop the page itself from zooming on iPhone (the map still zooms with two fingers)
+document.addEventListener('gesturestart', event => { if (!event.target.closest || !event.target.closest('#map,#map3d')) event.preventDefault() })
+try { if (sessionStorage.getItem('rk-drive') === '1') setTimeout(() => setDrive(true), 400) } catch {}
+
+// ===== v98: camera types and average speed zones =====
+function camLabel(item) {
+  const base = item.camKind === 'average' ? 'Average speed zone ahead' : item.camKind === 'redlight' ? 'Red-light camera nearby' : 'Fixed camera nearby'
+  return item.limit ? base + ' · ' + item.limit + ' km/h' : base
+}
+function camTitle(item) {
+  const t = item.camKind === 'average' ? 'AVG SPEED ZONE' : item.camKind === 'redlight' ? 'RED-LIGHT CAMERA' : driveText.fixed
+  return item.limit ? t + ' · ' + item.limit : t
+}
+var corr = {active:null, lastWarn:0, done:new Map()}
+var corrPill = document.createElement('div')
+corrPill.id = 'rk-corr'
+corrPill.hidden = true
+document.querySelector('.map-stage')?.append(corrPill)
+function corrSpeak(text) { try { window.RK_SPEAK ? window.RK_SPEAK(text) : null } catch {} }
+function corrTick() {
+  if (!current || !accurate) return
+  const now = Date.now()
+  const a = corr.active
+  if (!a) {
+    for (const item of fixedNearby) {
+      if (item.camKind !== 'average' || !Number.isFinite(item.endLat) || !Number.isFinite(item.endLon)) continue
+      if ((corr.done.get(item.id) || 0) > now - 10 * 60000) continue
+      const end = {lat:item.endLat, lon:item.endLon}
+      if (distance(current, item) > 70) continue
+      if (Number.isFinite(current.heading) && difference(current.heading, bearing(item, end)) > 60) continue
+      corr.active = {item, end, t0: now, last: {lat:current.lat, lon:current.lon}, traveled: 0, best: distance(current, end), limit: item.limit || null}
+      corrSpeak('Average speed zone started' + (item.limit ? ' · limit ' + item.limit + ' km/h' : ''))
+      break
+    }
+    corrShow()
+    return
+  }
+  a.traveled += distance(a.last, current)
+  a.last = {lat:current.lat, lon:current.lon}
+  const left = distance(current, a.end)
+  a.best = Math.min(a.best, left)
+  const hours = (now - a.t0) / 3600000
+  a.avg = hours > 0.0008 ? a.traveled / 1000 / hours : (Number.isFinite(current.speed) ? current.speed * 3.6 : 0)
+  a.left = left
+  if (left < 60 || left > a.best + 600 || now - a.t0 > 3 * 3600000) {
+    corr.done.set(a.item.id, now)
+    corr.active = null
+    corrSpeak('Average speed zone ended')
+    corrShow()
+    return
+  }
+  if (a.limit && a.avg > a.limit + 2 && now - (a.lastWarnAt || 0) > 60000 && now - a.t0 > 20000) {
+    a.lastWarnAt = now
+    corrSpeak('Slow down · average ' + Math.round(a.avg) + ' km/h')
+    try { navigator.vibrate?.([300,120,300]) } catch {}
+  }
+  corrShow()
+}
+function corrText() {
+  const a = corr.active
+  if (!a) return null
+  return {title: 'AVG SPEED ZONE' + (a.limit ? ' · ' + a.limit : ''), line: 'Ø ' + Math.round(a.avg || 0) + ' km/h · ' + describeDistance(a.left || 0) + ' left',
+    over: Boolean(a.limit && a.avg > a.limit)}
+}
+function corrShow() {
+  const t = corrText()
+  corrPill.hidden = !t || driveOn
+  if (t) { corrPill.textContent = t.title + ' — ' + t.line; corrPill.dataset.over = String(t.over) }
+  if (driveOn && !activeAlert) driveModeUpdate(null)
+}
+function corrBanner(title, dist) {
+  const t = corrText()
+  if (!t) return false
+  driveEl.dataset.state = t.over ? 'radar' : 'other'
+  title.textContent = t.title
+  dist.textContent = t.line
+  return true
+}
+window.RK_CORRIDOR = () => corr.active
+
+// ===== v100: road speed limit =====
+var LIM_URLS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']
+var LIM_ZONES = {urban:{_:50}, rural:{_:90, DE:100, AT:100, TR:90, XK:80, AL:80, MK:80, RS:80, CH:80, FR:80, IT:90, NL:80, BE:70, PL:90, GR:90, BG:90, HR:90, SI:90, HU:90, RO:90},
+  motorway:{_:120, DE:'none', AT:130, TR:120, XK:130, AL:110, MK:130, RS:130, CH:120, FR:130, IT:130, NL:100, BE:120, PL:140, GR:130, BG:140, HR:130, SI:130, HU:130, RO:130},
+  trunk:{_:100, TR:110, DE:100, PL:120}, living_street:{_:10, DE:7, AT:5}, bicycle_road:{_:30}}
+var lim = {ways:[], box:null, loading:false, failUntil:0, way:null, value:null, overAt:0, overSpoken:0, url:0}
+var limSign = document.createElement('div')
+limSign.id = 'rk-limit'
+limSign.hidden = true
+limSign.setAttribute('aria-label', 'Speed limit')
+document.body.append(limSign)
+function limParse(raw) {
+  if (raw == null) return null
+  var v = String(raw).trim()
+  if (v === 'none' || v === 'signals' || v === 'variable') return v === 'none' ? 'none' : null
+  var m = /^(\d+(?:\.\d+)?)\s*(mph|knots)?/.exec(v)
+  if (m) return Math.round(Number(m[1]) * (m[2] === 'mph' ? 1.609 : m[2] === 'knots' ? 1.852 : 1))
+  m = /^([A-Z]{2}):([a-z_]+?)(\d+)?$/.exec(v)
+  if (m) {
+    if (/^zone/.test(m[2]) && m[3]) return Number(m[3])
+    var t = LIM_ZONES[m[2]]
+    if (t) { var x = t[m[1]] !== undefined ? t[m[1]] : t._; return x }
+  }
+  return null
+}
+function limBox(p, kmh) {
+  var half = Math.min(2500, Math.max(800, (kmh || 0) / 3.6 * 50))
+  var dLat = half / 111195, dLon = half / (111195 * Math.cos(p.lat * Math.PI / 180))
+  return {s:p.lat - dLat, n:p.lat + dLat, w:p.lon - dLon, e:p.lon + dLon, fast:(kmh || 0) > 75}
+}
+function limNeedsLoad(p) {
+  var b = lim.box
+  if (!b) return true
+  var mLat = 300 / 111195, mLon = 300 / (111195 * Math.cos(p.lat * Math.PI / 180))
+  return p.lat < b.s + mLat || p.lat > b.n - mLat || p.lon < b.w + mLon || p.lon > b.e - mLon
+}
+async function limLoad(p, kmh) {
+  if (lim.loading || Date.now() < lim.failUntil) return
+  lim.loading = true
+  var b = limBox(p, kmh)
+  var types = b.fast ? 'motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link'
+    : 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link'
+  var q = '[out:json][timeout:20];way(' + [b.s, b.w, b.n, b.e].map(function (n) { return n.toFixed(5) }).join(',') + ')[highway~"^(' + types + ')$"];out tags geom;'
+  try {
+    var url = LIM_URLS[lim.url % LIM_URLS.length]
+    var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort() }, 25000)
+    var res = await fetch(url, {method:'POST', body:'data=' + encodeURIComponent(q), headers:{'Content-Type':'application/x-www-form-urlencoded'}, signal:ctl.signal})
+    clearTimeout(timer)
+    if (!res.ok) throw Error('HTTP ' + res.status)
+    var json = await res.json()
+    lim.ways = (json.elements || []).filter(function (w) { return w.geometry && w.geometry.length > 1 }).map(function (w) {
+      var t = w.tags || {}
+      return {id:w.id, pts:w.geometry, oneway:t.oneway === 'yes' || t.oneway === '1' || t.highway === 'motorway' || t.junction === 'roundabout', rev:t.oneway === '-1',
+        all:limParse(t.maxspeed), fwd:limParse(t['maxspeed:forward']), bwd:limParse(t['maxspeed:backward']), name:t.name || t.ref || ''}
+    })
+    lim.box = b
+  } catch (e) {
+    lim.url++
+    lim.failUntil = Date.now() + 20000
+  } finally { lim.loading = false }
+}
+function limSegment(p, a, b) {
+  var k = Math.cos(p.lat * Math.PI / 180) * 111195, K = 111195
+  var ax = (a.lon - p.lon) * k, ay = (a.lat - p.lat) * K, bx = (b.lon - p.lon) * k, by = (b.lat - p.lat) * K
+  var dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy
+  var t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0
+  var x = ax + t * dx, y = ay + t * dy
+  return {d:Math.sqrt(x * x + y * y), brg:(Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360}
+}
+function limMatch(p, heading, moving) {
+  var best = null, keep = null
+  for (var i = 0; i < lim.ways.length; i++) {
+    var w = lim.ways[i]
+    for (var j = 1; j < w.pts.length; j++) {
+      var s = limSegment(p, w.pts[j - 1], w.pts[j])
+      if (s.d > 40) continue
+      var diff = 0, forward = true
+      if (moving && Number.isFinite(heading)) {
+        var raw = Math.abs(((heading - s.brg) % 360 + 540) % 360 - 180)
+        forward = raw <= 90
+        diff = w.oneway ? (w.rev ? 180 - raw : raw) : Math.min(raw, 180 - raw)
+        if (w.oneway && diff > 100) continue
+      }
+      var score = s.d + diff * 0.35
+      if (!best || score < best.score) best = {w:w, score:score, forward:w.rev ? !forward : forward, d:s.d}
+      if (lim.way && w.id === lim.way.id && (!keep || score < keep.score)) keep = {w:w, score:score, forward:w.rev ? !forward : forward, d:s.d}
+    }
+  }
+  if (keep && best && keep.d < 30 && keep.score < best.score + 10) return keep
+  return best && best.d < 30 ? best : null
+}
+function limTick() {
+  try { if (current && window.RK_ON_SPEED) window.RK_ON_SPEED({coords:{speed:current.speed,accuracy:current.accuracy}}) } catch (e) {}
+  if (!current || !accurate) return
+  var kmh = Number.isFinite(current.speed) ? current.speed * 3.6 : null
+  if (limNeedsLoad(current)) limLoad(current, kmh)
+  var moving = kmh != null && kmh > 8
+  var m = lim.ways.length ? limMatch(current, current.heading, moving) : null
+  lim.way = m ? m.w : null
+  var value = null
+  if (m) value = (m.forward ? m.w.fwd : m.w.bwd) || m.w.all
+  lim.value = value
+  var now = Date.now()
+  var over = typeof value === 'number' && kmh != null && kmh > value + Math.max(4, value * 0.06)
+  if (over) {
+    if (!lim.overAt) lim.overAt = now
+    if (now - lim.overAt > 2500 && now - lim.overSpoken > 45000) {
+      lim.overSpoken = now
+      try { window.RK_SPEAK && window.RK_SPEAK('Speed limit ' + value) } catch (e) {}
+      try { navigator.vibrate && navigator.vibrate([200, 100, 200]) } catch (e) {}
+    }
+  } else lim.overAt = 0
+  limShow(value, over && now - lim.overAt > 1500)
+  try { if (window.RK_FIX) window.RK_FIX({lat: current.lat, lon: current.lon, speed: current.speed, acc: current.accuracy, limit: value}) } catch (e) {}
+}
+function limShow(value, over) {
+  var show = typeof value === 'number' || value === 'none'
+  limSign.hidden = !show
+  if (show) {
+    limSign.textContent = value === 'none' ? '' : String(value)
+    limSign.dataset.none = String(value === 'none')
+    limSign.dataset.big = String(typeof value === 'number' && value >= 100)
+  }
+  document.body.classList.toggle('rk-over', Boolean(over))
+}
+
+// ===== v103: sound test that reports what happened + iOS speech unlock =====
+function rkSpeechUnlock() {
+  if(window.RK_SMART_AUDIO?.available())return
+  try { const sp = window.speechSynthesis; if (!sp) return; const u = new SpeechSynthesisUtterance(' '); u.volume = 0; sp.speak(u) } catch {}
+}
+document.addEventListener('touchend', rkSpeechUnlock, {once:true, capture:true})
+document.addEventListener('click', rkSpeechUnlock, {once:true, capture:true})
+document.querySelector('#audio-test').onclick = async () => {
+  const mode = window.RK_SET?.().sound || 'voice'
+  const btn = document.querySelector('#audio-test')
+  if (btn.disabled || window.RK_SMART_AUDIO?.busy()) return
+  btn.disabled = true
+  try {
+    const started = await playTones(1, true, 'NooW. Fixed camera ahead, limit 50.')
+    const route = window.RK_SMART_AUDIO?.route()
+    const output = {car:'CarPlay / car',bluetooth:'Bluetooth',phone:'Phone',headphones:'Headphones',system:'System audio'}[route] || 'System audio'
+    const msg = started ? (mode === 'off' || mode === 'vibrate' ? 'Silent / vibration alert mode is selected.' : 'Test alert started · '+output) : 'Audio could not start. Check media volume and try again when parked.'
+    const target = document.querySelector('[data-noow-audio-test]')
+    if (target) target.textContent = msg
+    else window.RK_MAP_BANNER?.(msg)
+  } finally { btn.disabled = false }
+}
+
+// ===== v103: sound is armed by itself (before, alerts stayed silent until a hidden "Enable sound" button was tapped) =====
+async function rkArmAudio() {
+  if(window.RK_SMART_AUDIO?.available()){audioReady=true;return}
+  if (audioReady || !audio.paused) return
+  try {
+    audio.muted = true
+    await audio.play()
+    audio.pause(); audio.currentTime = 0
+    audio.muted = false
+    audioReady = true
+    soundUnlock.hidden = true
+  } catch { audio.muted = false }
+}
+document.addEventListener('touchend', rkArmAudio, {capture:true})
+document.addEventListener('click', rkArmAudio, {capture:true})
+try { if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) audioReady = true } catch {}
+window.RK_LMAP = typeof map !== 'undefined' ? map : null
+// Nearby services use the original route preview and existing start navigation workflow.
+window.RK_NEARBY_ROUTE = item => {
+  if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lon)) return
+  if (!searchDialog.open) searchDialog.showModal()
+  chooseDestination({lat:item.lat,lon:item.lon,label:String(item.name || item.business || 'Destination').slice(0,180)})
+}
+window.RK_GL_MAPS = function () { return [typeof map3d !== 'undefined' ? map3d : null] }
+window.RK_APPLY_MAP_STYLE = style => { if (map3d) { if (!map3dOn) set3D(true); map3d.__noowSetStyle(style) } else set3D(true) }
+window.RK_LIMIT = function () { return {value:lim.value, way:lim.way && lim.way.name, ways:lim.ways.length} }
+
+for (const control of reportButtons) control.onclick = () => sendReport(control.dataset.kind)
+startGps()
+window.addEventListener('pageshow', event => {
+  if (event.persisted && watch === undefined) startGps()
+})
+refresh()
+sendHeartbeat()
+let pollingReports = false
+setInterval(async () => {
+  if (pollingReports) return
+  pollingReports = true
+  try { await refresh() }
+  finally { pollingReports = false }
+}, 4000)
+setInterval(sendHeartbeat, 60000)
+</script>
+<script>document.addEventListener('click',e=>{const t=e.target.closest&&e.target.closest('.maplibregl-ctrl-attrib-button');if(!t)return;const a=t.closest('.maplibregl-ctrl-attrib');e.preventDefault();e.stopPropagation();const open=!a.classList.contains('rk-open');a.classList.toggle('rk-open',open);a.classList.toggle('maplibregl-compact-show',open)},true)</script>
+<script>window.RK_UPDATE_BASEMAP_BUTTON?.()</script>
+<script src="/nearby-core.js?v=130"></script>
+<script src="/nearby.js?v=130"></script>
+</body></html>

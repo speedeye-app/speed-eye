@@ -5,7 +5,9 @@
   "server": {
     "url": "https://astounding-malabi-c4be78.netlify.app",
     "cleartext": false,
-    "allowNavigation": ["astounding-malabi-c4be78.netlify.app"]
+    "allowNavigation": [
+      "astounding-malabi-c4be78.netlify.app"
+    ]
   },
   "android": {
     "useLegacyBridge": true,
@@ -16,7 +18,8 @@
   },
   "plugins": {
     "LocalNotifications": {
-      "iconColor": "#d2042d"
+      "smallIcon": "ic_stat_speedeye",
+      "iconColor": "#0a84ff"
     }
   }
 }
