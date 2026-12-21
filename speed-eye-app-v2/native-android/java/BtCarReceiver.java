@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.provider.Settings;
 import java.util.Locale;
@@ -17,19 +18,35 @@ import java.util.Locale;
 public class BtCarReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {
-        if (intent == null || !BluetoothDevice.ACTION_ACL_CONNECTED.equals(intent.getAction())) return;
+        if (intent == null) return;
+        boolean connected = BluetoothDevice.ACTION_ACL_CONNECTED.equals(intent.getAction());
+        if (!connected && !BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(intent.getAction())) return;
+        SharedPreferences prefs = ctx.getSharedPreferences("noow_mobility", Context.MODE_PRIVATE);
         boolean car = false;
+        String address = "";
         try {
             BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-            BluetoothClass cls = dev != null ? dev.getBluetoothClass() : null;
-            if (cls != null) {
+            if (dev == null) return;
+            address = dev.getAddress();
+            if (!connected) car = address.equals(prefs.getString("activeCar", ""));
+            BluetoothClass cls = dev.getBluetoothClass();
+            if (connected && cls != null) {
                 int d = cls.getDeviceClass();
-                car = d == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO || d == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE;
+                car = d == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO;
             }
         } catch (SecurityException e) {
             return;
         }
         if (!car) return;
+        if (connected && prefs.getBoolean("carConnected", false) && address.equals(prefs.getString("activeCar", ""))) return;
+        prefs.edit().putBoolean("carKnown", true).putBoolean("carConnected", connected)
+            .putString("activeCar", connected ? address : "").putLong("carElapsed", android.os.SystemClock.elapsedRealtime()).apply();
+        if (!connected) {
+            NotificationManager manager = (NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) manager.cancel(4242);
+            return;
+        }
+        if (!prefs.getBoolean("autoCar", true)) return;
 
         Intent open = new Intent(ctx, MainActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
