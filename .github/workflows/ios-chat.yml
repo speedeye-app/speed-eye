@@ -41,6 +41,12 @@ jobs:
       - name: Install packages
         run: npm install
 
+      - name: Contacts plugin (find friends on NooW Chat)
+        continue-on-error: true
+        run: |
+          npm install @capacitor-community/contacts@latest || npm install @capacitor-community/contacts@latest --legacy-peer-deps
+          ls node_modules/@capacitor-community/contacts && touch $RUNNER_TEMP/with-contacts
+
       - name: Create the iOS project
         run: npx cap add ios
 
@@ -48,7 +54,7 @@ jobs:
         run: npx capacitor-assets generate --ios --iconBackgroundColor '#0f121a' --splashBackgroundColor '#0f121a' || echo "icons skipped"
 
       - name: Sync
-        run: npx cap sync ios
+        run: npx cap sync ios || (npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios)
 
       - name: Permissions text (Info.plist)
         run: |
@@ -58,7 +64,8 @@ jobs:
           $B -c "Add :CFBundleDisplayName string NooW Chat" $P
           $B -c "Add :NSCameraUsageDescription string NooW Chat uses the camera for video calls." $P
           $B -c "Add :NSMicrophoneUsageDescription string NooW Chat uses the microphone for voice and video calls." $P
-          $B -c "Add :NSPhotoLibraryUsageDescription string NooW Chat uses your photos for your profile picture." $P
+          $B -c "Add :NSPhotoLibraryUsageDescription string NooW Chat uses your photos and videos to send them in chats and for your profile picture." $P
+          $B -c "Add :NSContactsUsageDescription string NooW Chat checks which of your contacts use NooW Chat. Only encrypted fingerprints of the numbers are sent, never names." $P
           $B -c "Add :UIBackgroundModes array" $P || true
           $B -c "Add :UIBackgroundModes:0 string audio" $P
           $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
@@ -90,14 +97,27 @@ jobs:
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           EOF
-          cd ios/App
-          if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
-          xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath $RUNNER_TEMP/App.xcarchive archive \
-            DEVELOPMENT_TEAM=$TEAM_ID \
-            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            TARGETED_DEVICE_FAMILY=1 \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log
+          archive() {
+            ( cd ios/App
+              if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+              rm -rf $RUNNER_TEMP/App.xcarchive
+              xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+                -archivePath $RUNNER_TEMP/App.xcarchive archive \
+                DEVELOPMENT_TEAM=$TEAM_ID \
+                MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+                TARGETED_DEVICE_FAMILY=1 \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log )
+          }
+          if ! archive; then
+            if [ -f $RUNNER_TEMP/with-contacts ]; then
+              echo "## ⚠️ Contacts part failed – building without it" >> $GITHUB_STEP_SUMMARY
+              npm uninstall @capacitor-community/contacts || true
+              npx cap sync ios
+              archive || exit 1
+            else
+              exit 1
+            fi
+          fi
           # The archive is built unsigned; Apple signs it in the cloud during the upload.
           xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
             -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
