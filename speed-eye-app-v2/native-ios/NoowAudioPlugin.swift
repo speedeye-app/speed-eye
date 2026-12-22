@@ -1,13 +1,19 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
+import CoreLocation
 import UIKit
 import UserNotifications
 import Capacitor
 
 // Uses the system-selected media output (CarPlay, Bluetooth A2DP, or phone).
-// No microphone, car pairing, Shortcuts, or persistent audio session is required.
+// v208: also a native "watcher". While the screen is off or NooW is in the background, iOS can pause the web page,
+// so the phone itself checks the cameras / reports / speed limits that the page sent, and speaks the alerts.
+struct NoowPoint { let id: String; let lat: Double; let lon: Double; let fixed: Bool; let limit: Int; let say: String; let title: String }
+struct NoowWay { let limit: Int; let pts: [CLLocationCoordinate2D] }
+
 @objc(NoowAudioPlugin)
-public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate, CLLocationManagerDelegate {
     public let identifier = "NoowAudioPlugin"
     public let jsName = "NoowAudio"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -15,7 +21,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         CAPPluginMethod(name: "stopAlert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCarState", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "notifyVisual", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "notifyVisual", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setAlertData", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "markAlerted", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "lockTest", returnType: CAPPluginReturnPromise)
     ]
     private let session = AVAudioSession.sharedInstance()
     private let speech = AVSpeechSynthesizer()
@@ -26,6 +35,20 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var activeSession = false
     private var timeout: DispatchWorkItem?
     private var confirmedCar = false
+
+    // native watcher
+    private var lm: CLLocationManager?
+    private var points: [NoowPoint] = []
+    private var ways: [NoowWay] = []
+    private var alerted: [String: Int] = [:]
+    private var watchOn = false
+    private var soundMode = "voice"
+    private var speedOn = true
+    private var alertMeters: Double = 3000
+    private var overSince: Date?
+    private var lastOver = Date.distantPast
+    private var lastWatchAlert = Date.distantPast
+    private let stages: [Double] = [3000, 2000, 1500, 1000, 500, 300, 100]
 
     public override func load() {
         speech.delegate = self
@@ -47,7 +70,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            call.resolve(["available": true, "busy": self.busy, "route": self.output()])
+            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count])
         }
     }
     @objc public func getCarState(_ call: CAPPluginCall) {
@@ -58,40 +81,43 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             call.resolve(["known": self.confirmedCar, "connected": connected])
         }
     }
+
+    // Plays the alarm sound, then (optionally) speaks the text. Must run on the main thread.
+    private func startAlert(fixed: Bool, count: Int, text: String) -> [String: Any] {
+        if busy { return ["ok": false, "busy": true] }
+        let filename = fixed ? "alarm-fixed" : "alarm"
+        guard let url = Bundle.main.url(forResource: filename, withExtension: "wav", subdirectory: "public/assets") else {
+            return ["ok": false, "reason": "audio_asset_missing"]
+        }
+        do {
+            let p = try AVAudioPlayer(contentsOf: url)
+            try session.setCategory(.playback, mode: .voicePrompt,
+                options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+            try session.setActive(true)
+            activeSession = true
+            busy = true
+            pendingText = String(text.prefix(160))
+            player = p
+            p.delegate = self
+            p.numberOfLoops = max(1, min(5, count)) - 1
+            p.volume = 1
+            p.prepareToPlay()
+            guard p.play() else {
+                finish(); return ["ok": false, "reason": "playback_failed"]
+            }
+            let deadline = DispatchWorkItem { [weak self] in self?.finish() }
+            timeout = deadline
+            DispatchQueue.main.asyncAfter(deadline: .now() + 18, execute: deadline)
+            return ["ok": true, "route": output()]
+        } catch {
+            finish()
+            return ["ok": false, "reason": "audio_session_unavailable"]
+        }
+    }
     @objc public func playAlert(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            if self.busy { call.resolve(["ok": false, "busy": true]); return }
-            let fixed = call.getBool("fixed") ?? false
-            let count = max(1, min(5, call.getInt("count") ?? 1))
-            let text = String((call.getString("text") ?? "").prefix(160))
-            let filename = fixed ? "alarm-fixed" : "alarm"
-            guard let url = Bundle.main.url(forResource: filename, withExtension: "wav", subdirectory: "public/assets") else {
-                call.resolve(["ok": false, "reason": "audio_asset_missing"]); return
-            }
-            do {
-                let p = try AVAudioPlayer(contentsOf: url)
-                try self.session.setCategory(.playback, mode: .voicePrompt,
-                    options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-                try self.session.setActive(true)
-                self.activeSession = true
-                self.busy = true
-                self.pendingText = text
-                self.player = p
-                p.delegate = self
-                p.numberOfLoops = count - 1
-                p.volume = 1
-                p.prepareToPlay()
-                guard p.play() else {
-                    self.finish(); call.resolve(["ok": false, "reason": "playback_failed"]); return
-                }
-                let deadline = DispatchWorkItem { [weak self] in self?.finish() }
-                self.timeout = deadline
-                DispatchQueue.main.asyncAfter(deadline: .now() + 18, execute: deadline)
-                call.resolve(["ok": true, "route": self.output()])
-            } catch {
-                self.finish()
-                call.resolve(["ok": false, "reason": "audio_session_unavailable"])
-            }
+            let r = self.startAlert(fixed: call.getBool("fixed") ?? false, count: call.getInt("count") ?? 1, text: call.getString("text") ?? "")
+            call.resolve(r)
         }
     }
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -115,6 +141,13 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         DispatchQueue.main.async { if self.utterance === utterance { self.finish() } }
+    }
+    private func postNotification(id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = nil
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { _ in }
     }
     @objc public func notifyVisual(_ call: CAPPluginCall) {
         let center = UNUserNotificationCenter.current()
@@ -149,6 +182,172 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         try? session.setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
         if wasBusy { notifyListeners("alertEnded", data: ["route": output()]) }
     }
+
+    // ---------------- native watcher ----------------
+    private func num(_ v: Any?) -> Double? {
+        if let d = v as? Double { return d }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let i = v as? Int { return Double(i) }
+        return nil
+    }
+    @objc public func setAlertData(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? true
+        let sound = call.getString("sound") ?? "voice"
+        let speed = call.getBool("speedAlert") ?? true
+        let meters = num(call.options["alertM"]) ?? 3000
+        var pts: [NoowPoint] = []
+        if let raw = call.options["points"] as? [Any] {
+            for case let o as [String: Any] in raw {
+                guard let lat = num(o["lat"]), let lon = num(o["lon"]) else { continue }
+                let id = (o["id"] as? String) ?? String(format: "%.5f:%.5f", lat, lon)
+                pts.append(NoowPoint(id: id, lat: lat, lon: lon, fixed: (o["fixed"] as? Bool) ?? false,
+                    limit: Int(num(o["limit"]) ?? 0), say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Speed camera"))
+            }
+        }
+        var ws: [NoowWay] = []
+        if let raw = call.options["ways"] as? [Any] {
+            for case let o as [String: Any] in raw {
+                guard let lim = num(o["l"]), lim > 0, let arr = o["p"] as? [Any] else { continue }
+                var c: [CLLocationCoordinate2D] = []
+                for case let q as [Any] in arr where q.count >= 2 {
+                    if let la = num(q[0]), let lo = num(q[1]) { c.append(CLLocationCoordinate2D(latitude: la, longitude: lo)) }
+                }
+                if c.count >= 2 { ws.append(NoowWay(limit: Int(lim), pts: c)) }
+            }
+        }
+        DispatchQueue.main.async {
+            self.points = pts
+            if !ws.isEmpty || call.getBool("clearWays") == true { self.ways = ws }
+            self.soundMode = sound
+            self.speedOn = speed
+            self.alertMeters = meters
+            if enabled { self.startWatch() } else { self.stopWatch() }
+            call.resolve(["ok": true, "points": pts.count, "ways": self.ways.count, "watching": self.watchOn])
+        }
+    }
+    // test from Settings: lock the phone, 15 s later the phone itself speaks (camera, then speed)
+    @objc public func lockTest(_ call: CAPPluginCall) {
+        let delay = Double(call.getInt("seconds") ?? 15)
+        DispatchQueue.main.async {
+            var bg: UIBackgroundTaskIdentifier = .invalid
+            bg = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                let off = UIApplication.shared.applicationState != .active
+                self.postNotification(id: "noow-locktest", title: "NooW test · Fixed camera", body: "Limit 50 · " + (off ? "screen was off ✓" : "screen was on"))
+                _ = self.startAlert(fixed: true, count: 1, text: "Test. Fixed camera ahead, limit 50.")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    _ = self.startAlert(fixed: false, count: 1, text: "Test. Slow down. Speed limit 50.")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
+                }
+            }
+            call.resolve(["ok": true])
+        }
+    }
+    @objc public func markAlerted(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        let stage = call.getInt("stage") ?? 1
+        DispatchQueue.main.async {
+            if !id.isEmpty { self.alerted[id] = max(self.alerted[id] ?? 0, stage) }
+            call.resolve(["ok": true])
+        }
+    }
+    private func startWatch() {
+        if watchOn { return }
+        let m = lm ?? CLLocationManager()
+        lm = m
+        m.delegate = self
+        m.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        m.distanceFilter = 10
+        m.activityType = .automotiveNavigation
+        m.pausesLocationUpdatesAutomatically = false
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        if modes.contains("location") {
+            m.allowsBackgroundLocationUpdates = true
+            m.showsBackgroundLocationIndicator = true
+        }
+        m.startUpdatingLocation()
+        watchOn = true
+    }
+    private func stopWatch() {
+        lm?.stopUpdatingLocation()
+        watchOn = false
+    }
+    private func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let la1 = a.latitude * .pi / 180, la2 = b.latitude * .pi / 180, dl = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(dl) * cos(la2), x = cos(la1) * sin(la2) - sin(la1) * cos(la2) * cos(dl)
+        return (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
+    }
+    private func angle(_ a: Double, _ b: Double) -> Double {
+        let d = abs((a - b).truncatingRemainder(dividingBy: 360))
+        return d > 180 ? 360 - d : d
+    }
+    private func limitHere(_ loc: CLLocation) -> Int? {
+        let k = cos(loc.coordinate.latitude * .pi / 180) * 111195.0, K = 111195.0
+        var best: (Double, Int)? = nil
+        for w in ways {
+            for j in 1..<w.pts.count {
+                let a = w.pts[j - 1], b = w.pts[j]
+                let ax = (a.longitude - loc.coordinate.longitude) * k, ay = (a.latitude - loc.coordinate.latitude) * K
+                let bx = (b.longitude - loc.coordinate.longitude) * k, by = (b.latitude - loc.coordinate.latitude) * K
+                let dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy
+                if len <= 0 { continue }
+                let t = max(0, min(1, -(ax * dx + ay * dy) / len))
+                let x = ax + t * dx, y = ay + t * dy, d = (x * x + y * y).squareRoot()
+                if d <= 25 && (best == nil || d < best!.0) { best = (d, w.limit) }
+            }
+        }
+        return best?.1
+    }
+    private func threshold(_ limit: Int) -> Double {
+        let t: [Int: Int] = [40: 60, 50: 70, 60: 80, 80: 100, 100: 130, 120: 140, 130: 150]
+        return Double(t[limit] ?? (limit + 20))
+    }
+    private func say(_ text: String, fixed: Bool, count: Int, title: String, body: String, key: String) {
+        postNotification(id: "noow-watch-" + key, title: title, body: body)
+        if soundMode == "off" { return }
+        if soundMode == "vibrate" { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate); return }
+        _ = startAlert(fixed: fixed, count: count, text: soundMode == "voice" ? text : "")
+    }
+    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65 else { return }
+        // the page does the alerts while it is on the screen
+        if UIApplication.shared.applicationState == .active { return }
+        let here = loc.coordinate
+        let moving = loc.speed > 3 && loc.course >= 0
+        // cameras and reports
+        var next: (NoowPoint, Double, Int)? = nil
+        for p in points {
+            let d = loc.distance(from: CLLocation(latitude: p.lat, longitude: p.lon))
+            if d > alertMeters + 1500 { alerted.removeValue(forKey: p.id); continue }
+            if d > alertMeters { continue }
+            if moving && d > 40 && angle(loc.course, bearing(here, CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))) > (p.fixed ? 65 : 85) { continue }
+            let stage = max(1, stages.filter { d <= $0 && $0 <= max(alertMeters, 100) }.count)
+            if stage <= (alerted[p.id] ?? 0) { continue }
+            if next == nil || d < next!.1 { next = (p, d, stage) }
+        }
+        if let n = next, !busy {
+            let p = n.0, d = n.1, stage = n.2
+            alerted[p.id] = stage
+            let m = Int(d.rounded())
+            let dist = m >= 1000 ? String(format: "%.1f km", d / 1000) : "\(m) m"
+            let limitText = p.fixed && p.limit > 0 ? ", limit \(p.limit)" : ""
+            say((p.say.isEmpty ? (p.fixed ? "Speed camera ahead" : "Caution, police reported ahead") : p.say) + limitText,
+                fixed: p.fixed, count: d <= 300 ? 3 : 1, title: "NooW · " + p.title, body: dist + " away" + (p.fixed && p.limit > 0 ? " · limit \(p.limit)" : ""), key: p.id)
+            lastWatchAlert = Date()
+            return
+        }
+        // speed limit
+        guard speedOn, loc.speed > 0, let limit = limitHere(loc) else { overSince = nil; return }
+        let kmh = loc.speed * 3.6
+        if kmh >= threshold(limit) {
+            if overSince == nil { overSince = Date() }
+            if Date().timeIntervalSince(overSince!) > 2.5 && Date().timeIntervalSince(lastOver) > 45 && !busy {
+                lastOver = Date()
+                say("Slow down. Speed limit \(limit)", fixed: false, count: 1, title: "NooW · Speed limit \(limit)", body: "Slow down", key: "speed")
+            }
+        } else { overSince = nil }
+    }
+    public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }
 
 // Kept in the mandatory app target, even if the optional Live Activity build falls back.
