@@ -44,8 +44,10 @@ jobs:
       - name: Push notifications and badge plugins
         continue-on-error: true
         run: |
-          npm install @capacitor/push-notifications@latest || npm install @capacitor/push-notifications@latest --legacy-peer-deps
-          npm install @capawesome/capacitor-badge@latest || npm install @capawesome/capacitor-badge@latest --legacy-peer-deps || echo "badge plugin skipped"
+          # same main version as Capacitor itself, or the iPhone packages can not be matched
+          M=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+          echo "Capacitor $M"
+          npm install @capacitor/push-notifications@^$M || npm install @capacitor/push-notifications@^$M --legacy-peer-deps
           ls node_modules/@capacitor/push-notifications && touch $RUNNER_TEMP/with-push
 
       - name: Contacts plugin (find friends on NooW Chat)
@@ -62,6 +64,22 @@ jobs:
 
       - name: Sync
         run: npx cap sync ios || (npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios)
+
+      - name: Check the iPhone packages
+        run: |
+          check() { ( cd ios/App; if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+            xcodebuild $SRC -scheme App -resolvePackageDependencies 2>&1 | tee $RUNNER_TEMP/packages.log ) }
+          check || check || {
+            echo "## ⚠️ Packages did not match – trying without contacts" >> $GITHUB_STEP_SUMMARY
+            grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+            npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
+            check
+          } || {
+            echo "## ⚠️ Still not matching – building without push" >> $GITHUB_STEP_SUMMARY
+            grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+            npm uninstall @capacitor/push-notifications; rm -f $RUNNER_TEMP/with-push; npx cap sync ios
+            check
+          }
 
       - name: Permissions text (Info.plist)
         run: |
@@ -190,5 +208,5 @@ jobs:
         run: |
           echo "## What went wrong" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          grep -hE "error:|Error|failed|No profiles|not installed|requires a provisioning|No suitable application records" $RUNNER_TEMP/*.log 2>/dev/null | grep -v "^note:" | sort -u | head -40 | fold -w 90 >> $GITHUB_STEP_SUMMARY || echo "no log" >> $GITHUB_STEP_SUMMARY
+          grep -hE -A6 "error:|Error|failed|No profiles|not installed|requires a provisioning|No suitable application records" $RUNNER_TEMP/*.log 2>/dev/null | grep -v "^note:" | sort -u | head -40 | fold -w 90 >> $GITHUB_STEP_SUMMARY || echo "no log" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
