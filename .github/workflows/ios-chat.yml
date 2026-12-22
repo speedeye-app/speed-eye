@@ -41,6 +41,13 @@ jobs:
       - name: Install packages
         run: npm install
 
+      - name: Push notifications and badge plugins
+        continue-on-error: true
+        run: |
+          npm install @capacitor/push-notifications@latest || npm install @capacitor/push-notifications@latest --legacy-peer-deps
+          npm install @capawesome/capacitor-badge@latest || npm install @capawesome/capacitor-badge@latest --legacy-peer-deps || echo "badge plugin skipped"
+          ls node_modules/@capacitor/push-notifications && touch $RUNNER_TEMP/with-push
+
       - name: Contacts plugin (find friends on NooW Chat)
         continue-on-error: true
         run: |
@@ -75,6 +82,34 @@ jobs:
           $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string noowchat" $P
           plutil -lint $P
 
+      - name: Push setup (AppDelegate + entitlements)
+        run: |
+          if [ -f $RUNNER_TEMP/with-push ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path('ios/App/App/AppDelegate.swift'); s = p.read_text()
+          if 'capacitorDidRegisterForRemoteNotifications' not in s:
+              add = '''
+              func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+                  NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+              }
+              func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                  NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+              }
+          '''
+              i = s.rstrip().rfind('}')
+              s = s[:i] + add + s[i:]
+              p.write_text(s)
+          print(s[-900:])
+          PY
+            cat > ios/App/App/App.entitlements <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>aps-environment</key><string>production</string></dict></plist>
+          XML
+            plutil -lint ios/App/App/App.entitlements
+          fi
+
       - name: Apple key
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -101,14 +136,25 @@ jobs:
             ( cd ios/App
               if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
               rm -rf $RUNNER_TEMP/App.xcarchive
+              if [ -f App/App.entitlements ] && [ -z "$NO_ENT" ]; then
+                SIGN="CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS=App/App.entitlements"
+              else
+                SIGN="CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="
+              fi
               xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
                 -archivePath $RUNNER_TEMP/App.xcarchive archive \
                 DEVELOPMENT_TEAM=$TEAM_ID \
                 MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-                TARGETED_DEVICE_FAMILY=1 \
-                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log )
+                TARGETED_DEVICE_FAMILY=1 $SIGN 2>&1 | tee $RUNNER_TEMP/build.log )
           }
-          if ! archive; then
+          if [ -f ios/App/App/App.entitlements ] && ! archive; then
+            echo "## ⚠️ Push permission could not be added – building without it" >> $GITHUB_STEP_SUMMARY
+            export NO_ENT=1
+          fi
+          if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
+            echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
+            codesign -d --entitlements - $RUNNER_TEMP/App.xcarchive/Products/Applications/App.app 2>&1 | tail -5 >> $GITHUB_STEP_SUMMARY || true
+          elif ! archive; then
             if [ -f $RUNNER_TEMP/with-contacts ]; then
               echo "## ⚠️ Contacts part failed – building without it" >> $GITHUB_STEP_SUMMARY
               npm uninstall @capacitor-community/contacts || true
@@ -118,12 +164,25 @@ jobs:
               exit 1
             fi
           fi
-          # The archive is built unsigned; Apple signs it in the cloud during the upload.
-          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
-            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
-            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
+          # Apple signs the app in the cloud during the upload.
+          upload() {
+            rm -rf $RUNNER_TEMP/out
+            xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+              -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+              -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
+          }
+          if ! upload; then
+            if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
+              echo "## ⚠️ Upload with push failed – uploading without push" >> $GITHUB_STEP_SUMMARY
+              grep -hE "error:|rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+              export NO_ENT=1
+              archive && upload || exit 1
+            else
+              exit 1
+            fi
+          fi
           echo "## ✅ NooW Chat uploaded. It shows in App Store Connect > NooW Chat > TestFlight in 10-30 minutes." >> $GITHUB_STEP_SUMMARY
 
       - name: Show the error clearly
