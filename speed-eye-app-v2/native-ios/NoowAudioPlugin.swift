@@ -49,6 +49,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var lastOver = Date.distantPast
     private var lastWatchAlert = Date.distantPast
     private let stages: [Double] = [3000, 2000, 1500, 1000, 500, 300, 100]
+    private var lastTest = ""
 
     public override func load() {
         speech.delegate = self
@@ -70,7 +71,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count])
+            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+                "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false])
         }
     }
     @objc public func getCarState(_ call: CAPPluginCall) {
@@ -229,12 +231,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     @objc public func lockTest(_ call: CAPPluginCall) {
         let delay = Double(call.getInt("seconds") ?? 15)
         DispatchQueue.main.async {
+            self.lastTest = "started, waiting \(Int(delay)) s"
             var bg: UIBackgroundTaskIdentifier = .invalid
             bg = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 let off = UIApplication.shared.applicationState != .active
                 self.postNotification(id: "noow-locktest", title: "NooW test · Fixed camera", body: "Limit 50 · " + (off ? "screen was off ✓" : "screen was on"))
-                _ = self.startAlert(fixed: true, count: 1, text: "Test. Fixed camera ahead, limit 50.")
+                let r = self.startAlert(fixed: true, count: 1, text: "Test. Fixed camera ahead, limit 50.")
+                let played: Bool = (r["ok"] as? Bool) ?? false
+                let route: String = (r["route"] as? String) ?? "?"
+                var reason: String = (r["reason"] as? String) ?? "?"
+                if (r["busy"] as? Bool) == true { reason = "busy" }
+                let screen: String = off ? "off" : "on"
+                let sound: String = played ? ("sound played on " + route) : ("sound failed: " + reason)
+                let watcher: String = self.watchOn ? "on" : "off"
+                self.lastTest = "screen " + screen + " · " + sound + " · watcher " + watcher
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
                     _ = self.startAlert(fixed: false, count: 1, text: "Test. Slow down. Speed limit 50.")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
