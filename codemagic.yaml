@@ -384,9 +384,24 @@ workflows:
     - name: Apple key
       script: |
         set -eo pipefail
+        # values pasted on Windows / from a web page often carry spaces, line ends (CR) or quotes: clean them
+        KID=$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]"')
+        ISS=$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]"')
+        echo "Key ID: ${#KID} characters (must be 10) · Issuer ID: ${#ISS} characters (must be 36)"
+        [ ${#KID} -eq 10 ] || (echo "ASC_KEY_ID is not a 10-character Key ID" && exit 1)
+        [ ${#ISS} -eq 36 ] || (echo "ASC_ISSUER_ID is not the 36-character Issuer ID" && exit 1)
+        # rebuild the key file in the exact form Apple expects, whatever way it was pasted
+        BODY=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d '[:space:]"')
+        [ ${#BODY} -gt 100 ] || (echo "ASC_KEY_P8 does not contain the key text" && exit 1)
         mkdir -p ~/.appstoreconnect/private_keys
-        printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
-        grep -q "BEGIN PRIVATE KEY" ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 || (echo "ASC_KEY_P8 secret is not the .p8 key text" && exit 1)
+        F=~/.appstoreconnect/private_keys/AuthKey_$KID.p8
+        { echo "-----BEGIN PRIVATE KEY-----"; printf '%s' "$BODY" | fold -w 64; echo; echo "-----END PRIVATE KEY-----"; } > $F
+        openssl pkey -in $F -noout && echo "Key file OK"
+        # the next steps use the cleaned values
+        echo "ASC_KEY_ID=$KID" >> $CM_ENV
+        echo "ASC_ISSUER_ID=$ISS" >> $CM_ENV
+        # ask Apple right now if the key is accepted: a clear answer here instead of an error at the very end
+        app-store-connect apps list --issuer-id "$ISS" --key-id "$KID" --private-key "$(cat $F)" --bundle-id-identifier com.speedeye.app 2>&1 | tail -5 || true
     - name: Build and upload to App Store Connect (TestFlight)
       script: |
         set -eo pipefail
