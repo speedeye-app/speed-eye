@@ -93,6 +93,18 @@ jobs:
           RUBY
           sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="NoowAudioViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
           grep -q NoowAudioViewController ios/App/App/Base.lproj/Main.storyboard
+          # Capacitor 8: load the plugin from the app's capacitor.config.json too (does not depend on the storyboard)
+          python3 - <<'PY'
+          import json
+          p = 'ios/App/App/capacitor.config.json'
+          c = json.load(open(p))
+          l = c.setdefault('packageClassList', [])
+          for n in ['NoowAudioPlugin']:
+              if n not in l: l.append(n)
+          json.dump(c, open(p, 'w'), indent=2)
+          print('packageClassList:', l)
+          PY
+          grep -q NoowAudioPlugin ios/App/App/capacitor.config.json
 
       - name: Live Activity (lock screen and Dynamic Island)
         continue-on-error: true
