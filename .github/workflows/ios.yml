@@ -74,6 +74,7 @@ jobs:
           $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
           $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
           $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
+          $B -c "Add :NSMicrophoneUsageDescription string NooW uses the car hands-free line to play radar alerts when another phone plays the music. NooW never records you." $P || true
           $B -c "Add :UIRequiresFullScreen bool true" $P || true
           plutil -lint $P
           cat $P
