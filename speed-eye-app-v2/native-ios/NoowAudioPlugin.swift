@@ -9,7 +9,7 @@ import Capacitor
 // Uses the system-selected media output (CarPlay, Bluetooth A2DP, or phone).
 // v208: also a native "watcher". While the screen is off or NooW is in the background, iOS can pause the web page,
 // so the phone itself checks the cameras / reports / speed limits that the page sent, and speaks the alerts.
-struct NoowPoint { let id: String; let lat: Double; let lon: Double; let fixed: Bool; let limit: Int; let say: String; let title: String }
+struct NoowPoint { let id: String; let lat: Double; let lon: Double; let fixed: Bool; let limit: Int; let say: String; let title: String; let expires: Double?; let heading: Double?; let local: Bool }
 struct NoowWay { let limit: Int; let pts: [CLLocationCoordinate2D] }
 
 @objc(NoowAudioPlugin)
@@ -21,6 +21,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         CAPPluginMethod(name: "stopAlert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCarState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "keepScreen", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "rememberCar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "notifyVisual", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAlertData", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "markAlerted", returnType: CAPPluginReturnPromise),
@@ -35,11 +37,50 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var activeSession = false
     private var timeout: DispatchWorkItem?
     private var confirmedCar = false
+    private let carKey = "noow.confirmedAudioRoute"
+    private var reportKey = ""
+    private var reportBusy = false
+    private var lastReportRequest = Date.distantPast
+    private var lastReportSuccess = Date.distantPast
+    private var blockedIds = Set<String>()
+    private var watcherGeneration = 0
+    private let reportURL = URL(string: "https://ajkrpwnvceemlnsltsbo.supabase.co/rest/v1/rpc/rk_get_reports_near")!
+    private var storedCar: String? { UserDefaults.standard.string(forKey: carKey) }
+    private func bluetoothPort() -> AVAudioSessionPortDescription? {
+        return session.currentRoute.outputs.first { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
+    }
+    private func carConnected() -> Bool {
+        if session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) { return true }
+        guard let stored = storedCar else { return false }
+        return session.currentRoute.outputs.contains(where: { $0.uid == stored })
+    }
+    @objc public func rememberCar(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            if call.getBool("clear") == true {
+                UserDefaults.standard.removeObject(forKey: self.carKey)
+                self.confirmedCar = false
+                call.resolve(["ok": true])
+                return
+            }
+            if self.output() == "car" { self.confirmedCar = true; call.resolve(["ok": true]); return }
+            guard let port = self.bluetoothPort() else { call.resolve(["ok": false, "reason": "connect_bluetooth_first"]); return }
+            UserDefaults.standard.set(port.uid, forKey: self.carKey)
+            self.confirmedCar = true
+            call.resolve(["ok": true, "name": port.portName])
+        }
+    }
+    @objc public func keepScreen(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = call.getBool("enabled") ?? false
+            call.resolve(["ok": true])
+        }
+    }
 
     // native watcher
     private var lm: CLLocationManager?
     private var points: [NoowPoint] = []
     private var ways: [NoowWay] = []
+    private var waysAt = Date.distantPast
     private var alerted: [String: Int] = [:]
     private var watchOn = false
     private var soundMode = "voice"
@@ -71,16 +112,16 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 231, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false])
         }
     }
     @objc public func getCarState(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            let connected = self.output() == "car"
+            let connected = self.carConnected()
             if connected { self.confirmedCar = true }
             // Generic Bluetooth may be headphones, so never infer a car from A2DP alone.
-            call.resolve(["known": self.confirmedCar, "connected": connected])
+            call.resolve(["known": self.confirmedCar || self.storedCar != nil, "connected": connected])
         }
     }
 
@@ -197,19 +238,27 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let sound = call.getString("sound") ?? "voice"
         let speed = call.getBool("speedAlert") ?? true
         let meters = num(call.options["alertM"]) ?? 3000
+        let suppliedKey = call.getString("reportKey") ?? ""
+        let blocked = Set((call.options["blockedIds"] as? [String]) ?? [])
         var pts: [NoowPoint] = []
         if let raw = call.options["points"] as? [Any] {
             for case let o as [String: Any] in raw {
-                guard let lat = num(o["lat"]), let lon = num(o["lon"]) else { continue }
+                guard let lat = num(o["lat"]), let lon = num(o["lon"]), lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { continue }
                 let id = (o["id"] as? String) ?? String(format: "%.5f:%.5f", lat, lon)
-                pts.append(NoowPoint(id: id, lat: lat, lon: lon, fixed: (o["fixed"] as? Bool) ?? false,
-                    limit: Int(num(o["limit"]) ?? 0), say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Speed camera"))
+                let fixed = (o["fixed"] as? Bool) ?? false
+                let expires = num(o["expires"])
+                if !fixed && (expires == nil || expires! <= Date().timeIntervalSince1970 * 1000) { continue }
+                let rawLimit = num(o["limit"]) ?? 0
+                let limit = rawLimit.isFinite && rawLimit >= 0 && rawLimit <= 200 ? Int(rawLimit) : 0
+                pts.append(NoowPoint(id: id, lat: lat, lon: lon, fixed: fixed,
+                    limit: limit, say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Speed camera",
+                    expires: expires, heading: num(o["heading"]), local: (o["local"] as? Bool) ?? false))
             }
         }
         var ws: [NoowWay] = []
         if let raw = call.options["ways"] as? [Any] {
             for case let o as [String: Any] in raw {
-                guard let lim = num(o["l"]), lim > 0, let arr = o["p"] as? [Any] else { continue }
+                guard let lim = num(o["l"]), lim.isFinite, lim > 0, lim <= 200, let arr = o["p"] as? [Any] else { continue }
                 var c: [CLLocationCoordinate2D] = []
                 for case let q as [Any] in arr where q.count >= 2 {
                     if let la = num(q[0]), let lo = num(q[1]) { c.append(CLLocationCoordinate2D(latitude: la, longitude: lo)) }
@@ -219,7 +268,12 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         DispatchQueue.main.async {
             self.points = pts
-            if !ws.isEmpty || call.getBool("clearWays") == true { self.ways = ws }
+            self.blockedIds = blocked
+            self.reportKey = self.isPublicKey(suppliedKey) ? suppliedKey : ""
+            self.ways = ws
+            self.waysAt = Date()
+            let ids = Set(pts.map { $0.id })
+            self.alerted = self.alerted.filter { ids.contains($0.key) }
             self.soundMode = sound
             self.speedOn = speed
             self.alertMeters = meters
@@ -282,6 +336,64 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private func stopWatch() {
         lm?.stopUpdatingLocation()
         watchOn = false
+        watcherGeneration += 1
+        reportBusy = false
+        points.removeAll()
+        ways.removeAll()
+        alerted.removeAll()
+        overSince = nil
+    }
+    // Only a public Supabase key is accepted; never a service-role/secret key.
+    private func isPublicKey(_ key: String) -> Bool {
+        if key.hasPrefix("sb_publishable_") { return true }
+        let parts = key.split(separator: ".")
+        guard parts.count == 3 else { return false }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while payload.count % 4 != 0 { payload.append("=") }
+        guard let data = Data(base64Encoded: payload), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return obj["role"] as? String == "anon"
+    }
+    private func refreshCommunity(_ loc: CLLocation) {
+        guard watchOn, !reportKey.isEmpty, !reportBusy, Date().timeIntervalSince(lastReportRequest) >= 30 else { return }
+        lastReportRequest = Date()
+        reportBusy = true
+        let generation = watcherGeneration
+        var req = URLRequest(url: reportURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = "POST"
+        req.setValue(reportKey, forHTTPHeaderField: "apikey")
+        if reportKey.hasPrefix("eyJ") { req.setValue("Bearer " + reportKey, forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let lat = (loc.coordinate.latitude * 1000).rounded() / 1000
+        let lon = (loc.coordinate.longitude * 1000).rounded() / 1000
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["p_lat": lat, "p_lon": lon, "p_km": 60])
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.watcherGeneration == generation else { return }
+                self.reportBusy = false
+                guard self.watchOn, UIApplication.shared.applicationState != .active,
+                    let res = response as? HTTPURLResponse else { return }
+                if res.statusCode == 423 { self.stopWatch(); return }
+                guard res.statusCode == 200,
+                    let data = data, data.count < 4_000_000, let obj = try? JSONSerialization.jsonObject(with: data) else { return }
+                if let wrapped = obj as? [String: Any], (wrapped["status"] as? Int) == 423 { self.stopWatch(); return }
+                let rows = (obj as? [[String: Any]]) ?? ((obj as? [String: Any])?["body"] as? [[String: Any]])
+                guard let rows = rows else { return }
+                let now = Date().timeIntervalSince1970 * 1000
+                var fresh: [NoowPoint] = []
+                for row in rows.prefix(2000) {
+                    guard let id = row["id"] as? String, !self.blockedIds.contains(id),
+                        let la = self.num(row["lat"]), let lo = self.num(row["lon"]), abs(la) <= 90, abs(lo) <= 180,
+                        let expires = self.num(row["expires"]), expires > now else { continue }
+                    let k = row["kind"] as? String ?? "radar"
+                    let titles = ["radar":"Reported speed camera", "suspect":"Possible hazard", "police":"Possible police check", "crash":"Crash", "closure":"Road closed", "hazard":"Road hazard"]
+                    guard let title = titles[k] else { continue }
+                    fresh.append(NoowPoint(id: id, lat: la, lon: lo, fixed: false, limit: 0, say: "Caution, " + title.lowercased() + " ahead",
+                        title: title, expires: expires, heading: self.num(row["heading"]), local: false))
+                }
+                self.points = self.points.filter { $0.fixed || $0.local } + fresh
+                self.lastReportSuccess = Date()
+            }
+        }.resume()
     }
     private func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         let la1 = a.latitude * .pi / 180, la2 = b.latitude * .pi / 180, dl = (b.longitude - a.longitude) * .pi / 180
@@ -320,17 +432,22 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         _ = startAlert(fixed: fixed, count: count, text: soundMode == "voice" ? text : "")
     }
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65 else { return }
+        guard watchOn, let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65,
+            abs(loc.timestamp.timeIntervalSinceNow) <= 30 else { return }
         // the page does the alerts while it is on the screen
         if UIApplication.shared.applicationState == .active { return }
         let here = loc.coordinate
         let moving = loc.speed > 3 && loc.course >= 0
+        let now = Date().timeIntervalSince1970 * 1000
+        if moving { refreshCommunity(loc) }
+        points.removeAll { !$0.fixed && ($0.expires ?? 0) <= now }
         // cameras and reports
         var next: (NoowPoint, Double, Int)? = nil
         for p in points {
             let d = loc.distance(from: CLLocation(latitude: p.lat, longitude: p.lon))
             if d > alertMeters + 1500 { alerted.removeValue(forKey: p.id); continue }
             if d > alertMeters { continue }
+            if moving, let heading = p.heading, heading >= 0, heading < 360, angle(loc.course, heading) >= 135 { continue }
             if moving && d > 40 && angle(loc.course, bearing(here, CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))) > (p.fixed ? 65 : 85) { continue }
             let stage = max(1, stages.filter { d <= $0 && $0 <= max(alertMeters, 100) }.count)
             if stage <= (alerted[p.id] ?? 0) { continue }
@@ -348,7 +465,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             return
         }
         // speed limit
-        guard speedOn, loc.speed > 0, let limit = limitHere(loc) else { overSince = nil; return }
+        guard speedOn, Date().timeIntervalSince(waysAt) < 300, loc.speed > 0, let limit = limitHere(loc) else { overSince = nil; return }
         let kmh = loc.speed * 3.6
         if kmh >= threshold(limit) {
             if overSince == nil { overSince = Date() }
