@@ -20,6 +20,69 @@ workflows:
         mkdir -p "$RUNNER_TEMP"
         : > "$GITHUB_STEP_SUMMARY"
         echo "Mac: $(sw_vers -productVersion)  Xcode: $(xcodebuild -version | head -1)"
+    - name: Apple key - verify before compiling
+      script: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PYKEY'
+        import os, re, uuid, base64
+        from pathlib import Path
+        def clean(value):
+            return value.strip().strip('"').strip("'").strip()
+        kid = clean(os.environ.get("ASC_KEY_ID", ""))
+        issuer = clean(os.environ.get("ASC_ISSUER_ID", ""))
+        if not re.fullmatch(r"[A-Z0-9]{10}", kid):
+            raise SystemExit("Invalid ASC_KEY_ID: expected a 10-character Apple key ID.")
+        try:
+            issuer = str(uuid.UUID(issuer))
+        except ValueError:
+            raise SystemExit("Invalid ASC_ISSUER_ID: expected a team Issuer ID (UUID), not the Team ID.")
+        raw = clean(os.environ.get("ASC_KEY_P8", "")).replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r", "")
+        raw = raw.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
+        body = "".join(raw.split())
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            if len(decoded) < 80:
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Invalid ASC_KEY_P8: expected the original Apple .p8 private key text.")
+        path = Path.home() / ".appstoreconnect" / "private_keys" / ("AuthKey_" + kid + ".p8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----\n")
+        path.chmod(0o600)
+        with open(os.environ["CM_ENV"], "a") as envfile:
+            envfile.write(f"ASC_KEY_ID={kid}\nASC_ISSUER_ID={issuer}\n")
+        with open(Path(os.environ["RUNNER_TEMP"]) / "apple-key-path", "w") as out:
+            out.write(str(path))
+        print("Apple key IDs and PEM format validated.")
+        PYKEY
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        openssl pkey -in "$KEY_FILE" -noout
+        # The cleaned values from CM_ENV become available in the NEXT script.
+    - name: Apple API - verify access to NooW
+      script: |
+        set -euo pipefail
+        umask 077
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        export APP_STORE_CONNECT_KEY_IDENTIFIER="$ASC_KEY_ID"
+        export APP_STORE_CONNECT_ISSUER_ID="$ASC_ISSUER_ID"
+        export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$KEY_FILE")"
+        # Fail here, not after a lengthy Xcode archive. Never print the private key.
+        app-store-connect apps list --bundle-id-identifier com.speedeye.app --json > "$RUNNER_TEMP/noow-app.json"
+        python3 - <<'PYAPP'
+        import json, os
+        from pathlib import Path
+        result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "noow-app.json").read_text())
+        def matches(value):
+            if isinstance(value, dict):
+                return any(matches(v) for v in value.values())
+            if isinstance(value, list):
+                return any(matches(v) for v in value)
+            return isinstance(value, str) and value == "com.speedeye.app"
+        if not matches(result):
+            raise SystemExit("Apple API did not return com.speedeye.app. Verify the key belongs to the correct team and has app access.")
+        print("Apple API OK - com.speedeye.app is accessible.")
+        PYAPP
     - name: Newest files
       script: |
         set -eo pipefail
@@ -381,27 +444,6 @@ workflows:
         touch $RUNNER_TEMP/with-live-activity
 
         ) || echo '⚠️ Live Activity part skipped'
-    - name: Apple key
-      script: |
-        set -eo pipefail
-        # values pasted on Windows / from a web page often carry spaces, line ends (CR) or quotes: clean them
-        KID=$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]"')
-        ISS=$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]"')
-        echo "Key ID: ${#KID} characters (must be 10) · Issuer ID: ${#ISS} characters (must be 36)"
-        [ ${#KID} -eq 10 ] || (echo "ASC_KEY_ID is not a 10-character Key ID" && exit 1)
-        [ ${#ISS} -eq 36 ] || (echo "ASC_ISSUER_ID is not the 36-character Issuer ID" && exit 1)
-        # rebuild the key file in the exact form Apple expects, whatever way it was pasted
-        BODY=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d '[:space:]"')
-        [ ${#BODY} -gt 100 ] || (echo "ASC_KEY_P8 does not contain the key text" && exit 1)
-        mkdir -p ~/.appstoreconnect/private_keys
-        F=~/.appstoreconnect/private_keys/AuthKey_$KID.p8
-        { echo "-----BEGIN PRIVATE KEY-----"; printf '%s' "$BODY" | fold -w 64; echo; echo "-----END PRIVATE KEY-----"; } > $F
-        openssl pkey -in $F -noout && echo "Key file OK"
-        # the next steps use the cleaned values
-        echo "ASC_KEY_ID=$KID" >> $CM_ENV
-        echo "ASC_ISSUER_ID=$ISS" >> $CM_ENV
-        # ask Apple right now if the key is accepted: a clear answer here instead of an error at the very end
-        app-store-connect apps list --issuer-id "$ISS" --key-id "$KID" --private-key "$(cat $F)" --bundle-id-identifier com.speedeye.app 2>&1 | tail -5 || true
     - name: Build and upload to App Store Connect (TestFlight)
       script: |
         set -eo pipefail
@@ -427,7 +469,29 @@ workflows:
               MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((100 + ${BUILD_NUMBER:-1})) \
               TARGETED_DEVICE_FAMILY=1 \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log ) || return 1
-          # The archive is built unsigned; Apple signs it in the cloud during the upload.
+          # Verify that the archive actually includes the NooW plugin and its required assets.
+          APP="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          if [ ! -d "$APP" ]; then
+            APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+          fi
+          [ -d "$APP" ] || { echo "No app bundle found in archive"; return 1; }
+          python3 - "$APP" <<'PYVERIFY' || return 1
+        import json, sys
+        from pathlib import Path
+        app = Path(sys.argv[1])
+        config = json.loads((app / "capacitor.config.json").read_text())
+        if "NoowAudioPlugin" not in config.get("packageClassList", []):
+            raise SystemExit("NoowAudioPlugin missing from archived capacitor.config.json")
+        for f in ("alarm.wav", "alarm-fixed.wav"):
+            if not (app / "public" / "assets" / f).is_file():
+                raise SystemExit("Missing native audio asset: " + f)
+        print("NoowAudioPlugin registration and both native audio files are in the archive.")
+        PYVERIFY
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist") || return 1
+          strings "$APP/$EXE" > "$RUNNER_TEMP/app-symbols.txt" || return 1
+          grep -q 'NoowAudioPlugin' "$RUNNER_TEMP/app-symbols.txt" || { echo "NoowAudioPlugin not found in the executable"; return 1; }
+          echo "NoowAudioPlugin class found in the executable."
+          # The archive is built unsigned; preserve the previously used Xcode export/upload path.
           xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
             -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
             -allowProvisioningUpdates \
@@ -437,6 +501,10 @@ workflows:
         if [ -f $RUNNER_TEMP/with-live-activity ] && build_and_upload; then
           echo "## ✅ Built and uploaded WITH Live Activity" >> $GITHUB_STEP_SUMMARY
         else
+          if [ -f "$RUNNER_TEMP/upload.log" ] && grep -qiE 'Unauthenticated|No Accounts with App Store Connect Access|Authentication failed|Invalid API key' "$RUNNER_TEMP/upload.log"; then
+            echo "Apple API preflight passed, but Xcode export authentication failed. No second archive will be attempted."
+            exit 1
+          fi
           if [ -f $RUNNER_TEMP/with-live-activity ]; then
             echo "## ⚠️ Live Activity part failed – the app was built without it" >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
@@ -453,3 +521,7 @@ workflows:
         echo "Uploaded. It shows in App Store Connect > TestFlight in 10-30 minutes."
     - name: Summary
       script: cat "$GITHUB_STEP_SUMMARY" || true
+    artifacts:
+      - /tmp/noow/build.log
+      - /tmp/noow/upload.log
+      - /tmp/noow/summary.md
