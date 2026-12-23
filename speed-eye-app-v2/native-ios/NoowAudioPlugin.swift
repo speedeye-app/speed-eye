@@ -26,7 +26,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         CAPPluginMethod(name: "notifyVisual", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAlertData", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "markAlerted", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "lockTest", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "lockTest", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCallRoute", returnType: CAPPluginReturnPromise)
     ]
     private let session = AVAudioSession.sharedInstance()
     private let speech = AVSpeechSynthesizer()
@@ -37,6 +38,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var activeSession = false
     private var timeout: DispatchWorkItem?
     private var confirmedCar = false
+    // "phone line" mode: alerts go to the car through the hands-free (call) channel, for cars where
+    // another phone plays the music over Bluetooth. Needs the microphone permission (nothing is recorded).
+    private var callRoute = false
+    private var callRouted = false
     private let carKey = "noow.confirmedAudioRoute"
     private var reportKey = ""
     private var reportBusy = false
@@ -110,10 +115,27 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         if ports.contains(.headphones) { return "headphones" }
         return "system"
     }
+    @objc public func setCallRoute(_ call: CAPPluginCall) {
+        let on = call.getBool("enabled") ?? false
+        if !on { DispatchQueue.main.async { self.callRoute = false; call.resolve(["ok": true, "enabled": false]) }; return }
+        session.requestRecordPermission { granted in
+            DispatchQueue.main.async {
+                self.callRoute = granted
+                call.resolve(["ok": granted, "enabled": granted, "reason": granted ? "" : "microphone_denied"])
+            }
+        }
+    }
+    private func handsFreePort() -> AVAudioSessionPortDescription? {
+        return session.availableInputs?.first(where: { $0.portType == .bluetoothHFP })
+    }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            call.resolve(["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 231, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
-                "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false])
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 234, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+                "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
+            let hands: Bool = self.handsFreePort() != nil
+            d["callRoute"] = self.callRoute
+            d["handsFree"] = hands
+            call.resolve(d)
         }
     }
     @objc public func getCarState(_ call: CAPPluginCall) {
@@ -134,9 +156,18 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         do {
             let p = try AVAudioPlayer(contentsOf: url)
-            try session.setCategory(.playback, mode: .voicePrompt,
-                options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-            try session.setActive(true)
+            callRouted = false
+            if callRoute && session.recordPermission == .granted {
+                // open the car's phone line: the car switches to it like for a call, also when another phone plays the music
+                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .duckOthers])
+                try session.setActive(true)
+                if let hfp = handsFreePort() { try? session.setPreferredInput(hfp); callRouted = true }
+            }
+            if !callRouted {
+                try session.setCategory(.playback, mode: .voicePrompt,
+                    options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+                try session.setActive(true)
+            }
             activeSession = true
             busy = true
             pendingText = String(text.prefix(160))
@@ -145,13 +176,14 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             p.numberOfLoops = max(1, min(5, count)) - 1
             p.volume = 1
             p.prepareToPlay()
-            guard p.play() else {
+            // the car needs about a second to open the phone line; start the sound after it
+            guard (callRouted ? p.play(atTime: p.deviceCurrentTime + 1.3) : p.play()) else {
                 finish(); return ["ok": false, "reason": "playback_failed"]
             }
             let deadline = DispatchWorkItem { [weak self] in self?.finish() }
             timeout = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 18, execute: deadline)
-            return ["ok": true, "route": output()]
+            return ["ok": true, "route": callRouted ? "car-phone-line" : output()]
         } catch {
             finish()
             return ["ok": false, "reason": "audio_session_unavailable"]
@@ -218,6 +250,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         player?.delegate = nil; player?.stop(); player = nil
         utterance = nil; pendingText = ""
         if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
+        if callRouted { try? session.setPreferredInput(nil); callRouted = false }
         if activeSession {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             activeSession = false
