@@ -1,14 +1,12 @@
-# NooW: roads with speed limits (and parkings) of Kosovo from OpenStreetMap, made by GitHub.
-# Runs by itself when this file is added or changed, and again every Monday (new OSM data).
-# Result: osm/kosovo/roads/<cell>.json (+ parking/<cell>.json) and osm/kosovo/manifest.json, read by the app.
-name: OSM roads for Kosovo
+# NooW: roads with speed limits (and parkings) from OpenStreetMap for Kosovo and the Balkans, made by GitHub.
+# Runs when this file is changed (or from Actions > Run workflow). Not on a timer, so the repo does not grow every week.
+# Result per country: osm/<country>/roads/<cell>.json (+ parking/) + manifest.json, and osm/regions.json (the list the app reads).
+name: OSM roads for Kosovo and the Balkans
 
 on:
   push:
     paths:
       - .github/workflows/osm-kosovo.yml
-  schedule:
-    - cron: '17 3 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +15,7 @@ permissions:
 jobs:
   kosovo:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
 
@@ -27,33 +25,17 @@ jobs:
           sudo apt-get install -y -qq osmium-tool
           osmium --version | head -1
 
-      - name: Download Kosovo from Geofabrik
-        run: |
-          set -euo pipefail
-          curl -sfL -o /tmp/kosovo.osm.pbf https://download.geofabrik.de/europe/kosovo-latest.osm.pbf
-          ls -la /tmp/kosovo.osm.pbf
-
-      - name: Keep only roads and parkings
-        run: |
-          set -euo pipefail
-          osmium tags-filter /tmp/kosovo.osm.pbf \
-            w/highway=motorway,trunk,primary,secondary,tertiary,unclassified,residential,living_street,service,road,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link \
-            -o /tmp/roads.osm.pbf --overwrite
-          osmium tags-filter /tmp/kosovo.osm.pbf nwr/amenity=parking -o /tmp/parking.osm.pbf --overwrite
-          osmium export /tmp/roads.osm.pbf -f geojsonseq --geometry-types=linestring -a id -o /tmp/roads.geojsonseq --overwrite
-          osmium export /tmp/parking.osm.pbf -f geojsonseq -a id,type -o /tmp/parking.geojsonseq --overwrite
-          wc -l /tmp/roads.geojsonseq /tmp/parking.geojsonseq
-
-      - name: Cut into small cells (about 5 km) the app loads one by one
+      - name: Countries, one after the other
         run: |
           set -euo pipefail
           cat > /tmp/cells.py <<'PY'
-          import json, math, os, shutil
+          import json, math, os, shutil, sys
+          name = sys.argv[1]
           CELL = 0.05
           KEEP = {"highway","oneway","junction","name","ref","maxspeed","maxspeed:forward","maxspeed:backward",
                   "maxspeed:type","source:maxspeed","zone:maxspeed","maxspeed:variable","maxspeed:conditional",
                   "maxspeed:lanes","maxspeed:advisory","maxspeed:hgv"}
-          out = "osm/kosovo"
+          out = "osm/" + name
           shutil.rmtree(out, ignore_errors=True)
           os.makedirs(out + "/roads"); os.makedirs(out + "/parking")
           def key(lat, lon): return "%d_%d" % (math.floor(lat / CELL), math.floor(lon / CELL))
@@ -64,7 +46,7 @@ jobs:
               if not line: continue
               f = json.loads(line); g = f.get("geometry") or {}
               if g.get("type") != "LineString": continue
-              pts = [{"lat": round(c[1], 6), "lon": round(c[0], 6)} for c in g["coordinates"]]
+              pts = [{"lat": round(c[1], 5), "lon": round(c[0], 5)} for c in g["coordinates"]]
               if len(pts) < 2: continue
               p = f.get("properties") or {}
               wid = p.get("@id") or f.get("id")
@@ -76,7 +58,7 @@ jobs:
               for i, q in enumerate(pts):
                   cells.add(key(q["lat"], q["lon"]))
                   W = min(W, q["lon"]); E = max(E, q["lon"]); S = min(S, q["lat"]); N = max(N, q["lat"])
-                  if i:  # long straight pieces: also the cells they cross between two points
+                  if i:
                       a = pts[i - 1]; n = int(max(abs(q["lat"] - a["lat"]), abs(q["lon"] - a["lon"])) / 0.01)
                       for j in range(1, n + 1):
                           t = j / (n + 1); cells.add(key(a["lat"] + (q["lat"] - a["lat"]) * t, a["lon"] + (q["lon"] - a["lon"]) * t))
@@ -86,6 +68,7 @@ jobs:
               if not line: continue
               f = json.loads(line); g = f.get("geometry") or {}; p = f.get("properties") or {}
               cs = g.get("coordinates")
+              if not cs: continue
               if g.get("type") == "Point": lon, lat = cs
               else:
                   flat = []
@@ -96,24 +79,53 @@ jobs:
                   walk(cs)
                   if not flat: continue
                   lon = sum(c[0] for c in flat) / len(flat); lat = sum(c[1] for c in flat) / len(flat)
-              park.setdefault(key(lat, lon), []).append({"type": p.get("@type", "node"), "id": p.get("@id"), "lat": round(lat, 6), "lon": round(lon, 6),
-                  "center": {"lat": round(lat, 6), "lon": round(lon, 6)}, "tags": {k: v for k, v in p.items() if not k.startswith("@")}})
+              park.setdefault(key(lat, lon), []).append({"type": p.get("@type", "node"), "id": p.get("@id"), "lat": round(lat, 5), "lon": round(lon, 5),
+                  "center": {"lat": round(lat, 5), "lon": round(lon, 5)}, "tags": {k: v for k, v in p.items() if not k.startswith("@")}})
           for c, els in roads.items(): json.dump({"elements": els}, open("%s/roads/%s.json" % (out, c), "w"), separators=(",", ":"))
           for c, els in park.items(): json.dump({"elements": els}, open("%s/parking/%s.json" % (out, c), "w"), separators=(",", ":"))
           withLimit = sum(1 for els in roads.values() for e in els if any(k.startswith("maxspeed") for k in e["tags"]))
           man = {"cell": CELL, "bbox": [round(W, 4), round(S, 4), round(E, 4), round(N, 4)], "roads": sorted(roads), "parking": sorted(park),
                  "source": "© OpenStreetMap contributors (ODbL)", "made": os.environ.get("MADE", "")}
           json.dump(man, open(out + "/manifest.json", "w"), separators=(",", ":"))
-          print("road cells", len(roads), "parking cells", len(park), "road pieces with a limit", withLimit)
+          print(name, "road cells", len(roads), "parking cells", len(park), "road pieces with a limit", withLimit, flush=True)
           PY
-          MADE=$(date -u +%Y-%m-%dT%H:%MZ) python3 /tmp/cells.py
-          du -sh osm/kosovo
+          # name = Geofabrik file (europe/<file>-latest.osm.pbf)
+          for c in kosovo albania macedonia montenegro serbia bosnia-herzegovina croatia bulgaria greece; do
+            echo "== $c"
+            curl -sfL -o /tmp/c.osm.pbf "https://download.geofabrik.de/europe/$c-latest.osm.pbf" || { echo "download failed: $c"; continue; }
+            osmium tags-filter /tmp/c.osm.pbf \
+              w/highway=motorway,trunk,primary,secondary,tertiary,unclassified,residential,living_street,service,road,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link \
+              -o /tmp/roads.osm.pbf --overwrite
+            osmium tags-filter /tmp/c.osm.pbf nwr/amenity=parking -o /tmp/parking.osm.pbf --overwrite
+            osmium export /tmp/roads.osm.pbf -f geojsonseq --geometry-types=linestring -a id -o /tmp/roads.geojsonseq --overwrite
+            osmium export /tmp/parking.osm.pbf -f geojsonseq -a id,type -o /tmp/parking.geojsonseq --overwrite
+            MADE=$(date -u +%Y-%m-%dT%H:%MZ) python3 /tmp/cells.py "$c"
+            du -sh "osm/$c"
+            rm -f /tmp/c.osm.pbf /tmp/roads.* /tmp/parking.*
+          done
+          # the list of countries for the app
+          python3 - <<'PY'
+          import json, os
+          out = []
+          for c in sorted(os.listdir("osm")):
+              m = "osm/%s/manifest.json" % c
+              if os.path.isfile(m): out.append({"name": c, "bbox": json.load(open(m))["bbox"]})
+          # Kosovo first: where countries overlap at the borders, Kosovo is checked first
+          out.sort(key=lambda r: r["name"] != "kosovo")
+          json.dump({"regions": out}, open("osm/regions.json", "w"), indent=1)
+          print(json.dumps(out))
+          PY
 
       - name: Save in the repo
         run: |
           set -euo pipefail
           git config user.name "NooW bot"
           git config user.email "actions@github.com"
+          # one country per commit so no push is too big
+          for d in osm/*/; do
+            git add -A "$d"
+            if ! git diff --cached --quiet; then git commit -m "OSM roads: $(basename "$d") ($(date -u +%Y-%m-%d))"; git push; fi
+          done
           git add -A osm
-          git commit -m "OSM roads for Kosovo ($(date -u +%Y-%m-%d))" || echo "nothing new"
+          git commit -m "OSM roads list ($(date -u +%Y-%m-%d))" || echo "nothing new"
           git push
