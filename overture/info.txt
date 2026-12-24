@@ -1,0 +1,24 @@
+pmtiles spec version: 3
+tile type: mvt
+bounds: (long: 20.000000, lat: 41.840000) (long: 21.800000, lat: 43.270000)
+min zoom: 0
+max zoom: 14
+center: (long: 20.900000, lat: 42.555000)
+center zoom: 0
+addressed tiles count: 8575
+tile entries count: 8575
+tile contents count: 8575
+clustered: true
+internal compression: gzip
+tile compression: gzip
+planetiler:githash 0e5588c4a6e8c29a270a33afe8df62027d889604
+planetiler:version 0.10.2
+type overlay
+vector_layers <object, use --metadata to view full JSON metadata>
+attribution <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap</a> <a href="https://docs.overturemaps.org/attribution" target="_blank">&copy; Overture Maps Foundation</a>
+description tiles.version=1.1.4
+name Overture buildings
+planetiler:buildtime 2026-03-28T14:35:36.815Z
+release: 2026-12-16.0
+bytes: 89246641
+  "version": "4.5.0",
