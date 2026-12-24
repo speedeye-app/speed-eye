@@ -48,6 +48,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var pendingFinish: ((Bool) -> Void)?
     private var lastAlertRoute = "not tested"
     private var lastAlertResult = "not tested"
+    private var lastAttempt = "not tested"
     private let carNameKey = "noow.confirmedAudioName"
     private let carKey = "noow.confirmedAudioRoute"
     private var reportKey = ""
@@ -146,18 +147,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let ports = (session.availableInputs ?? []).filter { $0.portType == .bluetoothHFP }
         let name = UserDefaults.standard.string(forKey: carNameKey)
         if let match = ports.first(where: { $0.uid == storedCar || (name != nil && $0.portName == name!) }) { return match }
-        if storedCar != nil { return nil } // don't route to another device merely because it is connected
-        return ports.count == 1 ? ports.first : nil
+        // v248: a remembered car (e.g. BMW) must never block the car you are in now (e.g. Audi)
+        return ports.first
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 236, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 248, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
             let hands: Bool = self.handsFreePort() != nil
             d["callRoute"] = self.callRoute
             d["handsFree"] = hands
             d["lastAlertRoute"] = self.lastAlertRoute
             d["lastAlertResult"] = self.lastAlertResult
+            d["lastAttempt"] = self.lastAttempt
+            d["mic"] = self.micState()
+            d["outputs"] = self.session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             d["trafficAt"] = self.lastTrafficSuccess.timeIntervalSince1970
             call.resolve(d)
         }
@@ -198,22 +202,26 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let deadline = DispatchWorkItem { [weak self] in self?.finish(success: false, reason: "audio_timeout") }
             timeout = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: deadline)
-            if callRoute && session.recordPermission == .granted && output() != "car" {
+            // v248: in a Bluetooth car the phone line (HFP) is the only channel the car always plays,
+            // also when it is on FM/DAB radio. Used automatically when Bluetooth is connected (not CarPlay).
+            lastAttempt = "bt:" + (bluetoothPort() != nil ? "yes" : "no") + " mic:" + micState() + " callRoute:" + (callRoute ? "on" : "off")
+            if (callRoute || bluetoothPort() != nil) && session.recordPermission == .granted && output() != "car" {
                 do {
-                    try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .duckOthers])
+                    try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .allowBluetoothA2DP, .duckOthers])
                     try session.setActive(true)
                     activeSession = true
                     if let hfp = handsFreePort() {
                         try session.setPreferredInput(hfp)
-                        waitForHandsFree(token: token, port: hfp, attempts: 12)
+                        lastAttempt += " hfp:found"
+                        waitForHandsFree(token: token, port: hfp, attempts: 20)
                         return
                     }
+                    lastAttempt += " hfp:none"
                 } catch {
-                    // Audio interruption or another call takes precedence; never force a call.
-                    if !activeSession { finish(success: false, reason: "audio_focus_unavailable"); return }
+                    lastAttempt += " hfp:error(" + String((error as NSError).code) + ")"
                 }
-                // HFP not available or not selected: prefer an audible phone fallback, not silent A2DP.
-                fallbackSpeaker(token: token)
+                // phone line not available: normal Bluetooth / phone sound, never silence
+                fallbackMedia(token: token)
                 return
             }
             try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
@@ -231,15 +239,39 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         if routed {
             callRouted = true
             // Wait briefly for the head unit to open the phone audio channel, then confirm again.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self = self, self.busy, self.alertToken == token else { return }
                 if self.session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP && ($0.uid == port.uid || $0.portName == port.portName) }) {
+                    self.lastAttempt += " line:open"
                     self.beginSound(token: token, route: "car-phone-line")
-                } else { self.fallbackSpeaker(token: token) }
+                } else { self.lastAttempt += " line:closed"; self.fallbackMedia(token: token) }
             }
         } else if attempts > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.waitForHandsFree(token: token, port: port, attempts: attempts - 1) }
-        } else { fallbackSpeaker(token: token) }
+        } else { lastAttempt += " line:timeout"; fallbackMedia(token: token) }
+    }
+    // v248: the normal media route (car Bluetooth audio, CarPlay or phone). Phone speaker only if even this fails.
+    private func fallbackMedia(token: UUID) {
+        guard busy, alertToken == token else { return }
+        do {
+            try? session.setPreferredInput(nil)
+            try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+            try session.setActive(true)
+            activeSession = true
+            callRouted = false
+            lastAttempt += " media:" + output()
+            beginSound(token: token, route: output())
+        } catch {
+            lastAttempt += " media:error(" + String((error as NSError).code) + ")"
+            fallbackSpeaker(token: token)
+        }
+    }
+    private func micState() -> String {
+        switch session.recordPermission {
+        case .granted: return "granted"
+        case .denied: return "denied"
+        default: return "not asked"
+        }
     }
     private func fallbackSpeaker(token: UUID) {
         guard busy, alertToken == token else { return }
