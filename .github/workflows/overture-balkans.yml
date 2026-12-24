@@ -1,0 +1,95 @@
+# NooW: houses (buildings) of the Balkan countries from Overture Maps.
+# Runs by itself when this file is added or changed on GitHub. No clicks needed.
+# Every country becomes one or more files under 95 MB in overture/ + overture/regions.json (the list the app reads).
+name: Overture houses for the Balkans
+
+on:
+  push:
+    paths:
+      - .github/workflows/overture-balkans.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  balkans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Find the newest Overture release
+        run: |
+          set -uo pipefail
+          aws s3 ls --no-sign-request --region us-west-2 s3://overturemaps-extras-us-west-2/tiles/ 2>/dev/null | awk '{print $2}' | tr -d '/' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -r > releases.txt || true
+          REL=""
+          for r in $(cat releases.txt) 2026-12-16.0; do
+            if curl -sfI "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/$r/buildings.pmtiles" >/dev/null; then REL=$r; break; fi
+          done
+          if [ -z "$REL" ]; then echo "No Overture buildings file found"; exit 1; fi
+          echo "REL=$REL" >> "$GITHUB_ENV"; echo "Using release $REL"
+
+      - name: Get the pmtiles tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download -R protomaps/go-pmtiles -p '*Linux_x86_64.tar.gz' -D /tmp/pm
+          tar -xzf /tmp/pm/*.tar.gz -C /tmp/pm
+
+      - name: Cut out every country (split in parts when too big for GitHub)
+        run: |
+          set -euo pipefail
+          mkdir -p overture
+          cat > /tmp/cut.py <<'PY'
+          import json, os, subprocess, sys
+          SRC = "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/%s/buildings.pmtiles" % os.environ["REL"]
+          LIMIT = 95_000_000
+          # west, south, east, north
+          COUNTRIES = {
+            "albania":         [19.26, 39.64, 21.06, 42.67],
+            "north-macedonia": [20.45, 40.85, 23.04, 42.37],
+            "montenegro":      [18.43, 41.85, 20.36, 43.56],
+            "serbia":          [18.81, 42.23, 23.01, 46.19],
+            "bosnia":          [15.72, 42.55, 19.62, 45.28],
+            "croatia":         [13.49, 42.39, 19.45, 46.55],
+            "bulgaria":        [22.36, 41.24, 28.61, 44.22],
+            "greece":          [19.37, 34.80, 28.25, 41.75],
+          }
+          out = []
+          def cut(name, b, depth=0):
+              f = "overture/%s.pmtiles" % name
+              subprocess.run(["/tmp/pm/pmtiles", "extract", SRC, f, "--bbox=%s" % ",".join(map(str, b))], check=True)
+              size = os.path.getsize(f)
+              print(name, b, size, flush=True)
+              if size <= LIMIT or depth >= 5:
+                  out.append({"file": os.path.basename(f), "bbox": b, "bytes": size}); return
+              os.remove(f)
+              w, s, e, n = b
+              if (e - w) >= (n - s):
+                  m = round((w + e) / 2, 4); cut(name + "-a", [w, s, m, n], depth + 1); cut(name + "-b", [m, s, e, n], depth + 1)
+              else:
+                  m = round((s + n) / 2, 4); cut(name + "-a", [w, s, e, m], depth + 1); cut(name + "-b", [w, m, e, n], depth + 1)
+          for name, b in COUNTRIES.items():
+              cut(name, b)
+          # Kosovo was made before (overture-kosovo.yml)
+          if os.path.exists("overture/kosovo-buildings.pmtiles"):
+              out.insert(0, {"file": "kosovo-buildings.pmtiles", "bbox": [20.00, 41.84, 21.80, 43.27], "bytes": os.path.getsize("overture/kosovo-buildings.pmtiles")})
+          json.dump({"release": os.environ["REL"], "regions": out}, open("overture/regions.json", "w"), indent=1)
+          print(json.dumps(out, indent=1))
+          PY
+          python3 /tmp/cut.py
+
+      - name: Save in the repo (one country at a time, so no push is too big)
+        run: |
+          set -euo pipefail
+          git config user.name "NooW bot"
+          git config user.email "actions@github.com"
+          for f in overture/*.pmtiles; do
+            git add "$f"
+            if ! git diff --cached --quiet; then git commit -m "Overture houses: $(basename "$f") ($REL)"; git push; fi
+          done
+          git add overture/regions.json
+          git commit -m "Overture regions list ($REL)" || echo "nothing new"
+          git push
