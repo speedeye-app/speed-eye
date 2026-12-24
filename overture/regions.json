@@ -1,0 +1,515 @@
+{
+ "release": "2026-12-16.0",
+ "regions": [
+  {
+   "file": "kosovo-buildings.pmtiles",
+   "bbox": [
+    20.0,
+    41.84,
+    21.8,
+    43.27
+   ],
+   "bytes": 89246641
+  },
+  {
+   "file": "albania-a.pmtiles",
+   "bbox": [
+    19.26,
+    39.64,
+    21.06,
+    41.155
+   ],
+   "bytes": 55315602
+  },
+  {
+   "file": "albania-b.pmtiles",
+   "bbox": [
+    19.26,
+    41.155,
+    21.06,
+    42.67
+   ],
+   "bytes": 75933022
+  },
+  {
+   "file": "north-macedonia.pmtiles",
+   "bbox": [
+    20.45,
+    40.85,
+    23.04,
+    42.37
+   ],
+   "bytes": 78981310
+  },
+  {
+   "file": "montenegro.pmtiles",
+   "bbox": [
+    18.43,
+    41.85,
+    20.36,
+    43.56
+   ],
+   "bytes": 52970047
+  },
+  {
+   "file": "serbia-a-a-a.pmtiles",
+   "bbox": [
+    18.81,
+    42.23,
+    19.86,
+    44.21
+   ],
+   "bytes": 39702055
+  },
+  {
+   "file": "serbia-a-a-b.pmtiles",
+   "bbox": [
+    19.86,
+    42.23,
+    20.91,
+    44.21
+   ],
+   "bytes": 71530526
+  },
+  {
+   "file": "serbia-a-b-a.pmtiles",
+   "bbox": [
+    18.81,
+    44.21,
+    19.86,
+    46.19
+   ],
+   "bytes": 91043187
+  },
+  {
+   "file": "serbia-a-b-b-a.pmtiles",
+   "bbox": [
+    19.86,
+    44.21,
+    20.91,
+    45.2
+   ],
+   "bytes": 77215936
+  },
+  {
+   "file": "serbia-a-b-b-b.pmtiles",
+   "bbox": [
+    19.86,
+    45.2,
+    20.91,
+    46.19
+   ],
+   "bytes": 36048208
+  },
+  {
+   "file": "serbia-b-a-a.pmtiles",
+   "bbox": [
+    20.91,
+    42.23,
+    21.96,
+    44.21
+   ],
+   "bytes": 87431512
+  },
+  {
+   "file": "serbia-b-a-b.pmtiles",
+   "bbox": [
+    21.96,
+    42.23,
+    23.01,
+    44.21
+   ],
+   "bytes": 46665085
+  },
+  {
+   "file": "serbia-b-b-a.pmtiles",
+   "bbox": [
+    20.91,
+    44.21,
+    21.96,
+    46.19
+   ],
+   "bytes": 64446408
+  },
+  {
+   "file": "serbia-b-b-b.pmtiles",
+   "bbox": [
+    21.96,
+    44.21,
+    23.01,
+    46.19
+   ],
+   "bytes": 36132330
+  },
+  {
+   "file": "bosnia-a-a.pmtiles",
+   "bbox": [
+    15.72,
+    42.55,
+    17.67,
+    43.915
+   ],
+   "bytes": 34150594
+  },
+  {
+   "file": "bosnia-a-b.pmtiles",
+   "bbox": [
+    15.72,
+    43.915,
+    17.67,
+    45.28
+   ],
+   "bytes": 65820642
+  },
+  {
+   "file": "bosnia-b-a.pmtiles",
+   "bbox": [
+    17.67,
+    42.55,
+    19.62,
+    43.915
+   ],
+   "bytes": 42009299
+  },
+  {
+   "file": "bosnia-b-b-a.pmtiles",
+   "bbox": [
+    17.67,
+    43.915,
+    18.645,
+    45.28
+   ],
+   "bytes": 57326429
+  },
+  {
+   "file": "bosnia-b-b-b.pmtiles",
+   "bbox": [
+    18.645,
+    43.915,
+    19.62,
+    45.28
+   ],
+   "bytes": 56176826
+  },
+  {
+   "file": "croatia-a-a.pmtiles",
+   "bbox": [
+    13.49,
+    42.39,
+    16.47,
+    44.47
+   ],
+   "bytes": 65288554
+  },
+  {
+   "file": "croatia-a-b-a.pmtiles",
+   "bbox": [
+    13.49,
+    44.47,
+    14.98,
+    46.55
+   ],
+   "bytes": 89064502
+  },
+  {
+   "file": "croatia-a-b-b-a.pmtiles",
+   "bbox": [
+    14.98,
+    44.47,
+    16.47,
+    45.51
+   ],
+   "bytes": 32602922
+  },
+  {
+   "file": "croatia-a-b-b-b.pmtiles",
+   "bbox": [
+    14.98,
+    45.51,
+    16.47,
+    46.55
+   ],
+   "bytes": 94899459
+  },
+  {
+   "file": "croatia-b-a-a.pmtiles",
+   "bbox": [
+    16.47,
+    42.39,
+    17.96,
+    44.47
+   ],
+   "bytes": 46519350
+  },
+  {
+   "file": "croatia-b-a-b.pmtiles",
+   "bbox": [
+    17.96,
+    42.39,
+    19.45,
+    44.47
+   ],
+   "bytes": 61737950
+  },
+  {
+   "file": "croatia-b-b-a-a.pmtiles",
+   "bbox": [
+    16.47,
+    44.47,
+    17.96,
+    45.51
+   ],
+   "bytes": 56631185
+  },
+  {
+   "file": "croatia-b-b-a-b.pmtiles",
+   "bbox": [
+    16.47,
+    45.51,
+    17.96,
+    46.55
+   ],
+   "bytes": 46896576
+  },
+  {
+   "file": "croatia-b-b-b-a.pmtiles",
+   "bbox": [
+    17.96,
+    44.47,
+    19.45,
+    45.51
+   ],
+   "bytes": 75355413
+  },
+  {
+   "file": "croatia-b-b-b-b.pmtiles",
+   "bbox": [
+    17.96,
+    45.51,
+    19.45,
+    46.55
+   ],
+   "bytes": 53073019
+  },
+  {
+   "file": "bulgaria-a-a-a.pmtiles",
+   "bbox": [
+    22.36,
+    41.24,
+    23.9225,
+    42.73
+   ],
+   "bytes": 54626228
+  },
+  {
+   "file": "bulgaria-a-a-b.pmtiles",
+   "bbox": [
+    22.36,
+    42.73,
+    23.9225,
+    44.22
+   ],
+   "bytes": 57870580
+  },
+  {
+   "file": "bulgaria-a-b-a.pmtiles",
+   "bbox": [
+    23.9225,
+    41.24,
+    25.485,
+    42.73
+   ],
+   "bytes": 49913408
+  },
+  {
+   "file": "bulgaria-a-b-b.pmtiles",
+   "bbox": [
+    23.9225,
+    42.73,
+    25.485,
+    44.22
+   ],
+   "bytes": 65350650
+  },
+  {
+   "file": "bulgaria-b-a-a.pmtiles",
+   "bbox": [
+    25.485,
+    41.24,
+    27.0475,
+    42.73
+   ],
+   "bytes": 48538542
+  },
+  {
+   "file": "bulgaria-b-a-b.pmtiles",
+   "bbox": [
+    25.485,
+    42.73,
+    27.0475,
+    44.22
+   ],
+   "bytes": 47378270
+  },
+  {
+   "file": "bulgaria-b-b.pmtiles",
+   "bbox": [
+    27.0475,
+    41.24,
+    28.61,
+    44.22
+   ],
+   "bytes": 78913222
+  },
+  {
+   "file": "greece-a-a-a.pmtiles",
+   "bbox": [
+    19.37,
+    34.8,
+    21.59,
+    38.275
+   ],
+   "bytes": 18762680
+  },
+  {
+   "file": "greece-a-a-b-a.pmtiles",
+   "bbox": [
+    21.59,
+    34.8,
+    23.81,
+    36.5375
+   ],
+   "bytes": 4230709
+  },
+  {
+   "file": "greece-a-a-b-b-a.pmtiles",
+   "bbox": [
+    21.59,
+    36.5375,
+    22.7,
+    38.275
+   ],
+   "bytes": 44449392
+  },
+  {
+   "file": "greece-a-a-b-b-b.pmtiles",
+   "bbox": [
+    22.7,
+    36.5375,
+    23.81,
+    38.275
+   ],
+   "bytes": 67771376
+  },
+  {
+   "file": "greece-a-b-a-a.pmtiles",
+   "bbox": [
+    19.37,
+    38.275,
+    21.59,
+    40.0125
+   ],
+   "bytes": 50443052
+  },
+  {
+   "file": "greece-a-b-a-b.pmtiles",
+   "bbox": [
+    19.37,
+    40.0125,
+    21.59,
+    41.75
+   ],
+   "bytes": 91242348
+  },
+  {
+   "file": "greece-a-b-b-a.pmtiles",
+   "bbox": [
+    21.59,
+    38.275,
+    23.81,
+    40.0125
+   ],
+   "bytes": 76556227
+  },
+  {
+   "file": "greece-a-b-b-b-a.pmtiles",
+   "bbox": [
+    21.59,
+    40.0125,
+    22.7,
+    41.75
+   ],
+   "bytes": 41644851
+  },
+  {
+   "file": "greece-a-b-b-b-b.pmtiles",
+   "bbox": [
+    22.7,
+    40.0125,
+    23.81,
+    41.75
+   ],
+   "bytes": 56177510
+  },
+  {
+   "file": "greece-b-a-a.pmtiles",
+   "bbox": [
+    23.81,
+    34.8,
+    26.03,
+    38.275
+   ],
+   "bytes": 69736023
+  },
+  {
+   "file": "greece-b-a-b.pmtiles",
+   "bbox": [
+    26.03,
+    34.8,
+    28.25,
+    38.275
+   ],
+   "bytes": 83171415
+  },
+  {
+   "file": "greece-b-b-a.pmtiles",
+   "bbox": [
+    23.81,
+    38.275,
+    26.03,
+    41.75
+   ],
+   "bytes": 54243442
+  },
+  {
+   "file": "greece-b-b-b-a-a.pmtiles",
+   "bbox": [
+    26.03,
+    38.275,
+    27.14,
+    40.0125
+   ],
+   "bytes": 61762144
+  },
+  {
+   "file": "greece-b-b-b-a-b.pmtiles",
+   "bbox": [
+    27.14,
+    38.275,
+    28.25,
+    40.0125
+   ],
+   "bytes": 68101308
+  },
+  {
+   "file": "greece-b-b-b-b.pmtiles",
+   "bbox": [
+    26.03,
+    40.0125,
+    28.25,
+    41.75
+   ],
+   "bytes": 78845617
+  }
+ ]
+}
