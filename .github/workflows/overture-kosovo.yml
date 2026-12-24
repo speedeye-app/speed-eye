@@ -17,18 +17,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Find the newest Overture release
         run: |
-          set -euo pipefail
-          aws s3 ls --no-sign-request s3://overturemaps-tiles-us-west-2-beta/ | awk '{print $2}' | tr -d '/' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -r > releases.txt
-          cat releases.txt | head -5
-          for r in $(cat releases.txt); do
-            if aws s3 ls --no-sign-request "s3://overturemaps-tiles-us-west-2-beta/$r/buildings.pmtiles" >/dev/null 2>&1; then
-              echo "REL=$r" >> "$GITHUB_ENV"; echo "Using release $r"; break
-            fi
+          set -uo pipefail
+          # Overture keeps the tiles here (moved from the old "tiles-beta" place)
+          aws s3 ls --no-sign-request --region us-west-2 s3://overturemaps-extras-us-west-2/tiles/ 2>/dev/null | awk '{print $2}' | tr -d '/' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -r > releases.txt || true
+          echo "Releases found:"; head -5 releases.txt
+          REL=""
+          for r in $(cat releases.txt) 2026-12-16.0; do
+            if curl -sfI "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/$r/buildings.pmtiles" >/dev/null; then REL=$r; break; fi
           done
+          if [ -z "$REL" ]; then echo "No Overture buildings file found"; exit 1; fi
+          echo "REL=$REL" >> "$GITHUB_ENV"; echo "Using release $REL"
 
       - name: Get the pmtiles tool
         env:
@@ -43,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p overture
-          SRC="https://overturemaps-tiles-us-west-2-beta.s3.amazonaws.com/$REL/buildings.pmtiles"
+          SRC="https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/$REL/buildings.pmtiles"
           BBOX="20.00,41.84,21.80,43.27"
           /tmp/pm/pmtiles extract "$SRC" overture/kosovo-buildings.pmtiles --bbox=$BBOX
           SIZE=$(stat -c %s overture/kosovo-buildings.pmtiles)
