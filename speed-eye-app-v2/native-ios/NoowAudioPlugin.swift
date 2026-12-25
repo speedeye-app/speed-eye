@@ -18,6 +18,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     public let jsName = "NoowAudio"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "playAlert", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reportClick", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopAlert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCarState", returnType: CAPPluginReturnPromise),
@@ -46,6 +47,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var alertToken = UUID()
     private var pendingStart: (([String: Any]) -> Void)?
     private var pendingFinish: ((Bool) -> Void)?
+    private var reportSoundID: SystemSoundID = 0
     private var lastAlertRoute = "not tested"
     private var lastAlertResult = "not tested"
     private var lastAttempt = "not tested"
@@ -106,6 +108,28 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var lastOver = Date.distantPast
     private var lastWatchAlert = Date.distantPast
     private let stages: [Double] = [3000, 2000, 1500, 1000, 500, 300, 100]
+    // Same five distance bands in web and native, even with a shorter user radius.
+    // A single claim ledger survives foreground/background swaps, temporary cache loss and stopWatch.
+    private let roadStages: [Double] = [2000, 1000, 500, 300, 100]
+    private var roadAlerted: [String: (stage: Int, at: Date)] = [:]
+    private var roadPrunedAt = Date.distantPast
+    private func cappedRoad(_ p: NoowPoint) -> Bool {
+        return p.fixed || p.kind == "radar" || p.kind == "police" || (p.kind == "suspect" && !p.local)
+    }
+    private func roadStageSeen(_ id: String) -> Int {
+        if let entry = roadAlerted[id] {
+            if Date().timeIntervalSince(entry.at) < 3600 { return entry.stage }
+            roadAlerted.removeValue(forKey: id)
+        }
+        return 0
+    }
+    private func claimRoadStage(_ id: String, _ stage: Int) -> Bool {
+        guard !id.isEmpty, id.count <= 256, (1...5).contains(stage), stage > roadStageSeen(id) else { return false }
+        let now = Date()
+        roadAlerted[id] = (stage, now)
+        if now.timeIntervalSince(roadPrunedAt) > 60 { roadPrunedAt = now; roadAlerted = roadAlerted.filter { now.timeIntervalSince($0.value.at) < 3600 } }
+        return true
+    }
     private var lastTest = ""
 
     public override func load() {
@@ -118,7 +142,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             name: AVAudioSession.interruptionNotification, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged(_:)), name: AVAudioSession.routeChangeNotification, object: session)
     }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if reportSoundID != 0 { AudioServicesDisposeSystemSoundID(reportSoundID) }
+    }
 
     private func output() -> String {
         let ports = session.currentRoute.outputs.map { $0.portType }
@@ -152,7 +179,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 248, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 257, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
             let hands: Bool = self.handsFreePort() != nil
             d["callRoute"] = self.callRoute
@@ -302,9 +329,40 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         pendingStart = nil
         callback?(["ok": true, "route": route, "routeVerified": route == "car-phone-line" || route == "phone-speaker-fallback" || route == "car", "fallback": route == "phone-speaker-fallback"])
     }
+    // Local acknowledgement, NOT a road alarm. No AVAudioSession changes or HFP negotiation.
+    @objc public func reportClick(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let feedback = UIImpactFeedbackGenerator(style: .light)
+            feedback.impactOccurred()
+            guard call.getBool("sound") != false, !self.busy else {
+                call.resolve(["ok": true, "sound": false]); return
+            }
+            if self.reportSoundID == 0 {
+                guard let url = Bundle.main.url(forResource: "report-click", withExtension: "wav", subdirectory: "public/assets") else {
+                    call.resolve(["ok": false, "reason": "report_click_asset_missing"]); return
+                }
+                var sid: SystemSoundID = 0
+                guard AudioServicesCreateSystemSoundID(url as CFURL, &sid) == 0 else {
+                    call.resolve(["ok": false, "reason": "report_click_unavailable"]); return
+                }
+                self.reportSoundID = sid
+            }
+            AudioServicesPlaySystemSound(self.reportSoundID)
+            call.resolve(["ok": true, "sound": true])
+        }
+    }
     @objc public func playAlert(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            self.startAlert(fixed: call.getBool("fixed") ?? false, count: call.getInt("count") ?? 1, text: call.getString("text") ?? "", completion: { call.resolve($0) })
+            let id = call.getString("roadAlertId") ?? ""
+            let stage = call.getInt("roadAlertStage") ?? 0
+            let capped = !id.isEmpty && (1...5).contains(stage)
+            if capped {
+                if self.busy { call.resolve(["ok": false, "busy": true]); return }
+                if !self.claimRoadStage(id, stage) {
+                    call.resolve(["ok": true, "skipped": true, "route": "already-alerted"]); return
+                }
+            }
+            self.startAlert(fixed: call.getBool("fixed") ?? false, count: capped ? 1 : (call.getInt("count") ?? 1), text: call.getString("text") ?? "", completion: { call.resolve($0) })
         }
     }
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -778,7 +836,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         return Double(t[limit] ?? (limit + 20))
     }
     private var lastAudioAttempt: [String: Date] = [:]
-    private func say(_ text: String, fixed: Bool, count: Int, title: String, body: String, key: String, completed: @escaping (Bool) -> Void) {
+    private func say(_ text: String, fixed: Bool, count: Int, title: String, body: String, key: String, capped: Bool = false, completed: @escaping (Bool) -> Void) {
         postNotification(id: "noow-watch-" + key, title: title, body: body)
         if soundMode == "off" { completed(true); return }
         if soundMode == "vibrate" { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate); completed(true); return }
@@ -790,7 +848,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 self?.postNotification(id: "noow-watch-" + key, title: title, body: body, audible: true)
             }
         }, finished: { [weak self] ok in
-            if !ok && started && self?.lastAlertResult != "stopped" && self?.lastAlertResult != "interrupted" { self?.postNotification(id: "noow-watch-" + key, title: title, body: body, audible: true) }
+            if !capped && !ok && started && self?.lastAlertResult != "stopped" && self?.lastAlertResult != "interrupted" { self?.postNotification(id: "noow-watch-" + key, title: title, body: body, audible: true) }
             completed(ok)
         })
     }
@@ -814,17 +872,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             if d > alertMeters || blockedIds.contains(p.id) { continue }
             if moving, let heading = p.heading, heading >= 0, heading < 360, angle(loc.course, heading) >= (p.local ? 60 : 135) { continue }
             if moving && d > 40 && angle(loc.course, bearing(here, CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))) > (p.fixed ? 65 : 85) { continue }
-            let stage = max(1, stages.filter { d <= $0 && $0 <= max(alertMeters, 100) }.count)
-            if stage <= (alerted[p.id] ?? 0) || Date().timeIntervalSince(lastAudioAttempt[p.id] ?? .distantPast) < 8 { continue }
+            let bounded = cappedRoad(p)
+            let stage = bounded ? max(1, roadStages.filter { d <= $0 }.count) : max(1, stages.filter { d <= $0 && $0 <= max(alertMeters, 100) }.count)
+            let seen = bounded ? roadStageSeen(p.id) : (alerted[p.id] ?? 0)
+            if stage <= seen || Date().timeIntervalSince(lastAudioAttempt[p.id] ?? .distantPast) < 8 { continue }
             if next == nil || (p.kind == "closure" && next!.0.kind != "closure") || ((p.kind == "closure") == (next!.0.kind == "closure") && d < next!.1) { next = (p, d, stage) }
         }
         if let n = next, !busy {
             let p = n.0, d = n.1, stage = n.2
+            let bounded = cappedRoad(p)
+            if bounded && !claimRoadStage(p.id, stage) { return }
             let m = Int(d.rounded())
             let dist = m >= 1000 ? String(format: "%.1f km", d / 1000) : "\(m) m"
             let limitText = p.fixed && p.limit > 0 ? ", limit \(p.limit)" : ""
             say((p.say.isEmpty ? (p.fixed ? "Speed camera ahead" : "Caution, police reported ahead") : p.say) + limitText,
-                fixed: p.fixed, count: d <= 300 ? 3 : 1, title: "NooW · " + p.title, body: dist + " away" + (p.fixed && p.limit > 0 ? " · limit \(p.limit)" : ""), key: p.id, completed: { [weak self] ok in
+                fixed: p.fixed, count: bounded ? 1 : (d <= 300 ? 3 : 1), title: "NooW · " + p.title, body: dist + " away" + (p.fixed && p.limit > 0 ? " · limit \(p.limit)" : ""), key: p.id, capped: bounded, completed: { [weak self] ok in
                     if ok, let self=self { self.alerted[p.id] = max(self.alerted[p.id] ?? 0,stage) }
                 })
             lastWatchAlert = Date()
