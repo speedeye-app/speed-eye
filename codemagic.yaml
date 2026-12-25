@@ -10,6 +10,8 @@ workflows:
       node: '22'
       xcode: latest
       vars:
+        # Opt in only after Apple grants the navigation entitlement.
+        NOOW_CARPLAY_ENABLED: "0"
         TEAM_ID: XA2N5XMGHS
         RUNNER_TEMP: /tmp/noow
         GITHUB_STEP_SUMMARY: /tmp/noow/summary.md
@@ -131,7 +133,8 @@ workflows:
         $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
         $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
         $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
-        $B -c "Add :NSMicrophoneUsageDescription string NooW uses the car hands-free line to play radar alerts when another phone plays the music. NooW never records you." $P || true
+        $B -c "Delete :NSMicrophoneUsageDescription" $P || true
+        $B -c "Add :NSMicrophoneUsageDescription string NooW uses your microphone when you choose voice messages or voice and video calls in Chat." $P
         $B -c "Add :UIRequiresFullScreen bool true" $P || true
         plutil -lint $P
         cat $P
@@ -151,18 +154,16 @@ workflows:
         RUBY
         sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="NoowAudioViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
         grep -q NoowAudioViewController ios/App/App/Base.lproj/Main.storyboard
-        # Capacitor 8: load the plugin from the app's capacitor.config.json too (does not depend on the storyboard)
-        python3 - <<'PY'
-        import json
-        p = 'ios/App/App/capacitor.config.json'
-        c = json.load(open(p))
-        l = c.setdefault('packageClassList', [])
-        for n in ['NoowAudioPlugin']:
-            if n not in l: l.append(n)
-        json.dump(c, open(p, 'w'), indent=2)
-        print('packageClassList:', l)
-        PY
-        grep -q NoowAudioPlugin ios/App/App/capacitor.config.json
+        # Install a single early native watcher for significant-location relaunch.
+        python3 speed-eye-app-v2/native-ios/install-recovery.py ios/App/App
+        grep -q "NoowAudioPlugin.bootstrap()" ios/App/App/AppDelegate.swift
+        bash speed-eye-app-v2/native-ios/native-trip-tests.sh speed-eye-app-v2
+        mkdir -p ios/App/App/public/data
+        if [ ! -s ios/App/App/public/data/fixed-europe.json ]; then
+          cp speed-eye-app-v2/native-ios/fixed-europe.json ios/App/App/public/data/
+        fi
+        test -s ios/App/App/public/data/fixed-europe.json
+        bash speed-eye-app-v2/native-ios/install-carplay.sh speed-eye-app-v2 ios/App/App
     - name: Live Activity (lock screen and Dynamic Island)
       script: |
         set -o pipefail
@@ -461,6 +462,10 @@ workflows:
         </dict></plist>
         EOF
         build_and_upload() {
+          if [ "${NOOW_CARPLAY_ENABLED:-0}" = "1" ]; then
+            bash speed-eye-app-v2/native-ios/build-carplay.sh speed-eye-app-v2 "$((100 + ${BUILD_NUMBER:-1}))"
+            return $?
+          fi
           ( cd ios/App
             if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
             rm -rf $RUNNER_TEMP/App.xcarchive $RUNNER_TEMP/out
@@ -481,12 +486,14 @@ workflows:
         from pathlib import Path
         app = Path(sys.argv[1])
         config = json.loads((app / "capacitor.config.json").read_text())
-        if "NoowAudioPlugin" not in config.get("packageClassList", []):
-            raise SystemExit("NoowAudioPlugin missing from archived capacitor.config.json")
-        for f in ("alarm.wav", "alarm-fixed.wav"):
+        if "NoowAudioPlugin" in config.get("packageClassList", []):
+            raise SystemExit("Duplicate auto registration of NoowAudioPlugin")
+        if not (app / "public" / "data" / "fixed-europe.json").is_file():
+            raise SystemExit("Missing bundled camera snapshot")
+        for f in ("alarm.wav", "alarm-fixed.wav", "report-click.wav", "speed-warning.wav"):
             if not (app / "public" / "assets" / f).is_file():
                 raise SystemExit("Missing native audio asset: " + f)
-        print("NoowAudioPlugin registration and both native audio files are in the archive.")
+        print("Single native registration, fixed-camera snapshot and audio assets verified.")
         PYVERIFY
           EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist") || return 1
           strings "$APP/$EXE" > "$RUNNER_TEMP/app-symbols.txt" || return 1
