@@ -12,6 +12,70 @@ import Capacitor
 struct NoowPoint { let id: String; let lat: Double; let lon: Double; let fixed: Bool; let limit: Int; let say: String; let title: String; let expires: Double?; let heading: Double?; let local: Bool; let kind: String }
 struct NoowWay { let limit: Int; let pts: [CLLocationCoordinate2D]; let one: Bool; let rev: Bool }
 
+// v259: the native trip controller is independent of the WebView and its timers.
+// Car connection means a known audio route, not every Bluetooth accessory.
+private final class NoowNativeTrip {
+    private(set) var active = false
+    private(set) var car: Bool? = nil
+    private(set) var lastSpeed: Double? = nil // km/h
+    private(set) var lastFix: Date? = nil
+    private var recent: [Double] = []
+    private var slowSince: Date?
+    private var stillSince: Date?
+    private var departedAt: Date?
+    var manualNavigation = false
+    var deadline: Date? {
+        guard active, !manualNavigation, car != true else { return nil }
+        if let departure = departedAt, let slow = slowSince {
+            return max(departure, slow).addingTimeInterval(180)
+        }
+        // Unknown car: three minutes stationary by request. A queue is indistinguishable; motion re-arms the trip.
+        if let still = stillSince { return still.addingTimeInterval(180) }
+        return nil
+    }
+    func noteCar(_ connected: Bool?, at: Date) {
+        let was = car
+        car = connected
+        if connected == nil { departedAt = nil }
+        if connected == true {
+            departedAt = nil
+            slowSince = lastSpeed.map { $0 < 8 } == true ? at : nil
+            stillSince = nil
+        } else if was == true && connected == false {
+            departedAt = at
+            if let speed = lastSpeed, let fix = lastFix, speed < 8, at.timeIntervalSince(fix) <= 60 { slowSince = at }
+            else { slowSince = nil; stillSince = nil }
+        }
+    }
+    func sample(kmh: Double, at: Date) {
+        guard kmh.isFinite, kmh >= 0, kmh <= 350 else { return }
+        if let last = lastFix {
+            guard at > last else { return }
+            if at.timeIntervalSince(last) > 30 { recent.removeAll(); if kmh >= 8 { slowSince = nil; stillSince = nil } }
+        }
+        lastFix = at; lastSpeed = kmh
+        if kmh < 8 { if slowSince == nil { slowSince = at } } else { slowSince = nil }
+        if kmh < 5.4 { if stillSince == nil { stillSince = at } } else { stillSince = nil }
+        if !active {
+            recent.append(kmh); if recent.count > 3 { recent.removeFirst() }
+            // Start only at >=20; a preceding >=18 fix tolerates ordinary GPS jitter.
+            if kmh >= 20 && recent.filter({ $0 >= 18 }).count >= 2 {
+                active = true; recent.removeAll()
+            }
+        }
+    }
+    func advance(_ now: Date) {
+        if manualNavigation { active = true; return }
+        if let end = deadline, now >= end {
+            active = false; recent.removeAll(); slowSince = nil; stillSince = nil
+        }
+    }
+    func reset() {
+        active = false; car = nil; lastSpeed = nil; lastFix = nil
+        recent.removeAll(); slowSince = nil; stillSince = nil; departedAt = nil; manualNavigation = false
+    }
+}
+
 @objc(NoowAudioPlugin)
 public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate, CLLocationManagerDelegate {
     public let identifier = "NoowAudioPlugin"
@@ -19,6 +83,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "playAlert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reportClick", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "speedObservation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopAlert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCarState", returnType: CAPPluginReturnPromise),
@@ -30,6 +95,14 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         CAPPluginMethod(name: "lockTest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setCallRoute", returnType: CAPPluginReturnPromise)
     ]
+    // Shared instance is registered by NoowAudioViewController, never also by packageClassList.
+    static let shared = NoowAudioPlugin()
+    static func bootstrap() { shared.prepareNative(); shared.restoreAutomation() }
+    private var nativePrepared = false
+    private var bridgeReady = false
+    private let recoveryKey = "noow.tripRecovery.v260"
+    private var recoveryArmed = false
+    private var recoveryRestored = false
     private let session = AVAudioSession.sharedInstance()
     private let speech = AVSpeechSynthesizer()
     private var player: AVAudioPlayer?
@@ -39,11 +112,9 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var activeSession = false
     private var timeout: DispatchWorkItem?
     private var confirmedCar = false
-    // "phone line" mode: alerts go to the car through the hands-free (call) channel, for cars where
-    // another phone plays the music over Bluetooth. Needs the microphone permission (nothing is recorded).
-    private var callRoute = UserDefaults.standard.bool(forKey: "noow.callRoute")
-    private var callRouted = false
-    private var speakerOverride = false
+    // NooW v258 uses output-only navigation audio; never enable HFP or a microphone session.
+    private let callRoute = false
+    private var speedPlaying = false
     private var alertToken = UUID()
     private var pendingStart: (([String: Any]) -> Void)?
     private var pendingFinish: ((Bool) -> Void)?
@@ -64,7 +135,41 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private func bluetoothPort() -> AVAudioSessionPortDescription? {
         return session.currentRoute.outputs.first { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
     }
+    // A connected CarPlay scene must not make a locked phone look foreground.
+    private var carPlayConnected = false
+    private var carPlayNavigation = false
+    private var webManualNavigation = false
+    private var phoneForeground: Bool {
+        let phoneScenes = UIApplication.shared.connectedScenes.filter { $0.session.role == .windowApplication }
+        if !phoneScenes.isEmpty { return phoneScenes.contains { $0.activationState == .foregroundActive } }
+        return !carPlayConnected && UIApplication.shared.applicationState == .active
+    }
+    // Scene delegate calls on main; do not create another alert watcher or audio player.
+    func setCarPlayConnected(_ connected: Bool) {
+        carPlayConnected = connected
+        if connected { confirmedCar = true; loadBundledCameras(); restoreAutomation() }
+        updateTrip()
+    }
+    func setCarPlayNavigation(_ navigating: Bool) {
+        carPlayNavigation = navigating
+        trip.manualNavigation = webManualNavigation || carPlayNavigation
+        updateTrip()
+    }
+    func carPlayPoints(near loc: CLLocation) -> [NoowPoint] {
+        let now = Date().timeIntervalSince1970 * 1000
+        var seen = Set<String>()
+        let webFixedNearby = points.contains { $0.fixed && loc.distance(from: CLLocation(latitude:$0.lat,longitude:$0.lon)) < 15_000 }
+        let carPlayCandidates = webFixedNearby ? points : points + nearbyBundledCameras(loc)
+        let nearby = carPlayCandidates.compactMap { p -> (NoowPoint, Double)? in
+            guard !blockedIds.contains(p.id), p.fixed || (p.expires ?? 0) > now,
+                  seen.insert(p.id).inserted else { return nil }
+            let d = loc.distance(from: CLLocation(latitude:p.lat,longitude:p.lon))
+            return d <= 5_000 ? (p,d) : nil
+        }
+        return nearby.sorted { $0.1 < $1.1 }.prefix(25).map { $0.0 }
+    }
     private func carConnected() -> Bool {
+        if carPlayConnected { return true }
         if session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) { return true }
         guard let stored = storedCar else { return false }
         let name = UserDefaults.standard.string(forKey: carNameKey)
@@ -97,15 +202,113 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     // native watcher
     private var lm: CLLocationManager?
     private var points: [NoowPoint] = []
+    private var offlineFixedCells: [String:[NoowPoint]] = [:]
+    private var offlineFixedLoading = false
+    private var offlineFixedReady = false
+    private static func cameraCell(_ lat: Double, _ lon: Double) -> String {
+        "\(Int(floor(lat*2))):\(Int(floor(lon*2)))"
+    }
+    private func loadBundledCameras() {
+        guard !offlineFixedLoading && !offlineFixedReady else { return }
+        guard let url = Bundle.main.url(forResource:"fixed-europe",withExtension:"json",subdirectory:"public/data") else { offlineFixedReady = true; return }
+        offlineFixedLoading = true
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            var cells: [String:[NoowPoint]] = [:]
+            if let data = try? Data(contentsOf:url), data.count < 15_000_000,
+               let obj = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+               let rows = obj["points"] as? [[Any]] {
+                for row in rows.prefix(500000) {
+                    guard row.count >= 2, let lat = (row[0] as? NSNumber)?.doubleValue, let lon = (row[1] as? NSNumber)?.doubleValue,
+                          lat.isFinite,lon.isFinite,abs(lat)<=90,abs(lon)<=180 else { continue }
+                    let raw = row.count > 4 ? (row[4] as? NSNumber)?.doubleValue ?? 0 : 0
+                    let limit = raw.isFinite && raw>=0 && raw<=200 ? Int(raw) : 0
+                    let id = "fixed:\(lat):\(lon)"
+                    let p = NoowPoint(id:id,lat:lat,lon:lon,fixed:true,limit:limit,say:"Speed camera ahead",title:"Speed camera",expires:nil,heading:nil,local:false,kind:"fixed")
+                    cells[NoowAudioPlugin.cameraCell(lat,lon),default:[]].append(p)
+                }
+            }
+            let builtCells = cells
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.offlineFixedCells = builtCells; self.offlineFixedLoading = false; self.offlineFixedReady = true
+            }
+        }
+    }
+    private func nearbyBundledCameras(_ loc: CLLocation) -> [NoowPoint] {
+        let y = Int(floor(loc.coordinate.latitude*2)), x = Int(floor(loc.coordinate.longitude*2))
+        var nearby: [NoowPoint] = []
+        for dy in -1...1 { for dx in -1...1 { nearby += offlineFixedCells["\(y+dy):\(x+dx)"] ?? [] } }
+        return nearby
+    }
     private var ways: [NoowWay] = []
     private var waysAt = Date.distantPast
     private var alerted: [String: Int] = [:]
     private var watchOn = false
+    private var watchRequested = false
+    private var autoStopTrip = true
+    private var autoCarTrip = true
+    private let trip = NoowNativeTrip()
+    private var tripTimer: DispatchWorkItem?
+    private var tripTimerAt: Date?
+    private var lastTripSignature = ""
+    private var tripCanAlert: Bool { !autoStopTrip || trip.active }
+    private func tripInfo() -> [String: Any] {
+        var d: [String: Any] = ["tripNative": watchOn && autoStopTrip, "tripActive": trip.active,
+            "tripParked": !trip.active, "tripPhase": trip.active ? "driving" : "standby"]
+        if let car = trip.car { d["tripCar"] = car }
+        return d
+    }
+    private func updateTripCar(at: Date) {
+        guard autoCarTrip else { if trip.car != nil { trip.noteCar(nil, at: at) }; return }
+        let connected = carConnected()
+        if connected { confirmedCar = true }
+        let known = confirmedCar || storedCar != nil
+        let detected: Bool? = known ? connected : nil
+        if detected != trip.car { trip.noteCar(detected, at: at) }
+    }
+    private func updateTrip(_ now: Date = Date()) {
+        guard watchOn else { return }
+        let before = trip.active
+        updateTripCar(at: now)
+        if autoStopTrip { trip.advance(now) }
+        // Standby is still armed for GPS, not a stopped watcher. No report/traffic queries
+        // or automatic sound until the next moving trip starts.
+        let driving = tripCanAlert
+        let desired = driving ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyNearestTenMeters
+        if lm?.desiredAccuracy != desired { lm?.desiredAccuracy = desired }
+        if autoStopTrip && before && !trip.active {
+            if busy { finish(success:false,reason:"trip_ended") }
+            overSince = nil; belowSince = nil; speedEpisodePlayed = false
+            // Cancel effects of in-flight responses without dropping cached fixed camera data.
+            watcherGeneration += 1; trafficGeneration += 1
+            reportBusy = false; nativeFlowBusy = false; nativeIncidentBusy = false
+        }
+        let sig = "\(autoStopTrip):\(trip.active):\(String(describing:trip.car))"
+        if sig != lastTripSignature {
+            lastTripSignature = sig
+            if bridgeReady { notifyListeners("tripState", data: tripInfo()) }
+        }
+        let deadline = autoStopTrip ? trip.deadline : nil
+        if deadline != tripTimerAt {
+            tripTimer?.cancel(); tripTimer = nil; tripTimerAt = deadline
+            if let due = deadline {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.tripTimerAt == due else { return }
+                    self.tripTimerAt = nil; self.tripTimer = nil
+                    self.updateTrip()
+                }
+                tripTimer = work
+                DispatchQueue.main.asyncAfter(deadline:.now() + max(0.05,due.timeIntervalSinceNow), execute:work)
+            }
+        }
+    }
     private var soundMode = "voice"
-    private var speedOn = true
+    private var speedOn = false
     private var alertMeters: Double = 3000
     private var overSince: Date?
-    private var lastOver = Date.distantPast
+    private var belowSince: Date?
+    private var speedEpisodePlayed = false
+    private var lastSpeedSample = Date.distantPast
     private var lastWatchAlert = Date.distantPast
     private let stages: [Double] = [3000, 2000, 1500, 1000, 500, 300, 100]
     // Same five distance bands in web and native, even with a shorter user radius.
@@ -133,6 +336,13 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var lastTest = ""
 
     public override func load() {
+        bridgeReady = true
+        prepareNative()
+        restoreAutomation()
+    }
+    private func prepareNative() {
+        guard !nativePrepared else { return }
+        nativePrepared = true
         speech.delegate = self
         speech.usesApplicationAudioSession = true
         // Configure a normal media route for older web versions, without activating
@@ -141,6 +351,43 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
             name: AVAudioSession.interruptionNotification, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged(_:)), name: AVAudioSession.routeChangeNotification, object: session)
+    }
+    // Restore only a prior user-enabled auto trip, with Always permission. No user
+    // location, trip history, microphone info, device ID or privileged keys are persisted.
+    private func persistAutomation(_ enabled: Bool) {
+        guard enabled && autoStopTrip else { UserDefaults.standard.removeObject(forKey: recoveryKey); return }
+        var d: [String: Any] = ["enabled": true, "car": autoCarTrip, "sound": soundMode,
+                                "speedSound": speedOn, "alertM": alertMeters]
+        if isPublicKey(reportKey) { d["publicReportKey"] = reportKey }
+        if let previous = UserDefaults.standard.dictionary(forKey: recoveryKey),
+           NSDictionary(dictionary: previous).isEqual(to: d) { return }
+        UserDefaults.standard.set(d, forKey: recoveryKey)
+    }
+    private func restoreAutomation() {
+        guard !watchOn, !watchRequested,
+              let d = UserDefaults.standard.dictionary(forKey: recoveryKey), d["enabled"] as? Bool == true,
+              CLLocationManager.authorizationStatus() == .authorizedAlways,
+              CLLocationManager.locationServicesEnabled() else { return }
+        autoStopTrip = true; autoCarTrip = d["car"] as? Bool != false
+        let chosen = d["sound"] as? String ?? "voice"
+        soundMode = ["voice","tone","vibrate","off"].contains(chosen) ? chosen : "voice"
+        speedOn = d["speedSound"] as? Bool == true
+        let meters = num(d["alertM"]) ?? 2000
+        alertMeters = meters.isFinite ? min(2000,max(100,meters)) : 2000
+        if let key = d["publicReportKey"] as? String, isPublicKey(key) { reportKey = key }
+        // Start in standby, not blindly in a stale active trip.
+        watchRequested = true; recoveryRestored = true
+        startWatch(); updateTrip()
+    }
+    private func updateRecoveryMonitoring() {
+        guard let m = lm else { return }
+        let eligible = watchRequested && autoStopTrip && m.authorizationStatus == .authorizedAlways &&
+            CLLocationManager.significantLocationChangeMonitoringAvailable()
+        if eligible && !recoveryArmed {
+            recoveryArmed = true; m.startMonitoringSignificantLocationChanges()
+        } else if !eligible && recoveryArmed {
+            recoveryArmed = false; m.stopMonitoringSignificantLocationChanges()
+        }
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -156,19 +403,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         return "system"
     }
     @objc public func setCallRoute(_ call: CAPPluginCall) {
-        let on = call.getBool("enabled") ?? false
-        let request = call.getBool("requestPermission") ?? true
-        let update: (Bool) -> Void = { granted in
-            DispatchQueue.main.async {
-                self.callRoute = granted
-                UserDefaults.standard.set(granted, forKey: "noow.callRoute")
-                call.resolve(["ok": granted || !on, "enabled": granted, "reason": granted || !on ? "" : "microphone_denied"])
-            }
+        DispatchQueue.main.async {
+            UserDefaults.standard.set(false, forKey: "noow.callRoute")
+            call.resolve(["ok": true, "enabled": false, "reason": "navigation_media_only"])
         }
-        if !on { update(false); return }
-        if session.recordPermission == .granted { update(true); return }
-        if session.recordPermission == .denied || !request { update(false); return }
-        session.requestRecordPermission(update)
     }
     private func handsFreePort() -> AVAudioSessionPortDescription? {
         let ports = (session.availableInputs ?? []).filter { $0.portType == .bluetoothHFP }
@@ -179,9 +417,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 257, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 261, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
             let hands: Bool = self.handsFreePort() != nil
+            d["carPlayConnected"] = self.carPlayConnected
             d["callRoute"] = self.callRoute
             d["handsFree"] = hands
             d["lastAlertRoute"] = self.lastAlertRoute
@@ -190,6 +429,12 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             d["mic"] = self.micState()
             d["outputs"] = self.session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             d["trafficAt"] = self.lastTrafficSuccess.timeIntervalSince1970
+            d["recoveryArmed"] = self.recoveryArmed
+            d["recoveryRestored"] = self.recoveryRestored
+            d["locationAlways"] = CLLocationManager.authorizationStatus() == .authorizedAlways
+            d["preciseLocation"] = self.lm?.accuracyAuthorization == .fullAccuracy
+            d["backgroundRefresh"] = UIApplication.shared.backgroundRefreshStatus == .available
+            for (key,value) in self.tripInfo() { d[key] = value }
             call.resolve(d)
         }
     }
@@ -198,17 +443,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let connected = self.carConnected()
             if connected { self.confirmedCar = true }
             // Generic Bluetooth may be headphones, so never infer a car from A2DP alone.
-            call.resolve(["known": self.confirmedCar || self.storedCar != nil, "connected": connected])
+            self.updateTrip()
+            var d = self.tripInfo()
+            d["known"] = self.confirmedCar || self.storedCar != nil; d["connected"] = connected
+            call.resolve(d)
         }
     }
 
-    // Route negotiation is asynchronous. iOS can switch A2DP/HFP after setPreferredInput returns.
-    // No recording or fake phone calls. Use the selected HFP line only after verifying the active output.
-    private func startAlert(fixed: Bool, count: Int, text: String,
+    // Use Apple's output-only navigation prompt mode. Never negotiate HFP.
+    // A2DP may be inaudible when FM/DAB is selected; there is no public API to switch the head unit's source.
+    private func startAlert(fixed: Bool, count: Int, text: String, asset: String? = nil,
                             completion: @escaping ([String: Any]) -> Void,
                             finished: ((Bool) -> Void)? = nil) {
         guard !busy else { completion(["ok": false, "busy": true]); return }
-        let filename = fixed ? "alarm-fixed" : "alarm"
+        if session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) { completion(["ok":false,"reason":"hands_free_route_not_allowed"]); return }
+        let filename = asset ?? (fixed ? "alarm-fixed" : "alarm")
         guard let url = Bundle.main.url(forResource: filename, withExtension: "wav", subdirectory: "public/assets") else {
             completion(["ok": false, "reason": "audio_asset_missing"]); return
         }
@@ -224,73 +473,26 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             p.delegate = self
             p.numberOfLoops = max(1, min(5, count)) - 1
             p.volume = 1
-            callRouted = false
-            speakerOverride = false
+            speedPlaying = asset == "speed-warning"
             let deadline = DispatchWorkItem { [weak self] in self?.finish(success: false, reason: "audio_timeout") }
             timeout = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: deadline)
-            // v248: in a Bluetooth car the phone line (HFP) is the only channel the car always plays,
-            // also when it is on FM/DAB radio. Used automatically when Bluetooth is connected (not CarPlay).
-            lastAttempt = "bt:" + (bluetoothPort() != nil ? "yes" : "no") + " mic:" + micState() + " callRoute:" + (callRoute ? "on" : "off")
-            if (callRoute || bluetoothPort() != nil) && session.recordPermission == .granted && output() != "car" {
-                do {
-                    try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .allowBluetoothA2DP, .duckOthers])
-                    try session.setActive(true)
-                    activeSession = true
-                    if let hfp = handsFreePort() {
-                        try session.setPreferredInput(hfp)
-                        lastAttempt += " hfp:found"
-                        waitForHandsFree(token: token, port: hfp, attempts: 20)
-                        return
-                    }
-                    lastAttempt += " hfp:none"
-                } catch {
-                    lastAttempt += " hfp:error(" + String((error as NSError).code) + ")"
-                }
-                // phone line not available: normal Bluetooth / phone sound, never silence
-                fallbackMedia(token: token)
-                return
-            }
+            lastAttempt = "navigation-media-only"
             try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
             try session.setActive(true)
             activeSession = true
-            beginSound(token: token, route: output())
+            // Give the OS a short window to establish its media output. No preferred input.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self = self, self.busy, self.alertToken == token else { return }
+                guard !self.session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) else {
+                    self.finish(success:false,reason:"hands_free_route_not_allowed"); return
+                }
+                self.lastAttempt += " output:" + self.output()
+                self.beginSound(token: token, route: self.output())
+            }
         } catch {
             if busy { finish(success: false, reason: "audio_session_unavailable") }
             else { completion(["ok": false, "reason": "audio_session_unavailable"]) }
-        }
-    }
-    private func waitForHandsFree(token: UUID, port: AVAudioSessionPortDescription, attempts: Int) {
-        guard busy, alertToken == token else { return }
-        let routed = session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP && ($0.uid == port.uid || $0.portName == port.portName) }
-        if routed {
-            callRouted = true
-            // Wait briefly for the head unit to open the phone audio channel, then confirm again.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                guard let self = self, self.busy, self.alertToken == token else { return }
-                if self.session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP && ($0.uid == port.uid || $0.portName == port.portName) }) {
-                    self.lastAttempt += " line:open"
-                    self.beginSound(token: token, route: "car-phone-line")
-                } else { self.lastAttempt += " line:closed"; self.fallbackMedia(token: token) }
-            }
-        } else if attempts > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.waitForHandsFree(token: token, port: port, attempts: attempts - 1) }
-        } else { lastAttempt += " line:timeout"; fallbackMedia(token: token) }
-    }
-    // v248: the normal media route (car Bluetooth audio, CarPlay or phone). Phone speaker only if even this fails.
-    private func fallbackMedia(token: UUID) {
-        guard busy, alertToken == token else { return }
-        do {
-            try? session.setPreferredInput(nil)
-            try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-            try session.setActive(true)
-            activeSession = true
-            callRouted = false
-            lastAttempt += " media:" + output()
-            beginSound(token: token, route: output())
-        } catch {
-            lastAttempt += " media:error(" + String((error as NSError).code) + ")"
-            fallbackSpeaker(token: token)
         }
     }
     private func micState() -> String {
@@ -300,25 +502,6 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         default: return "not asked"
         }
     }
-    private func fallbackSpeaker(token: UUID) {
-        guard busy, alertToken == token else { return }
-        do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers])
-            try session.setActive(true)
-            activeSession = true
-            try session.setPreferredInput(nil)
-            try session.overrideOutputAudioPort(.speaker)
-            speakerOverride = true
-            callRouted = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self, self.busy, self.alertToken == token else { return }
-                guard self.session.currentRoute.outputs.contains(where: { $0.portType == .builtInSpeaker }) else {
-                    self.finish(success: false, reason: "no_verified_audio_route"); return
-                }
-                self.beginSound(token: token, route: "phone-speaker-fallback")
-            }
-        } catch { finish(success: false, reason: "audio_focus_unavailable") }
-    }
     private func beginSound(token: UUID, route: String) {
         guard busy, alertToken == token, let p = player else { return }
         p.prepareToPlay()
@@ -327,7 +510,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         lastAlertResult = "started"
         let callback = pendingStart
         pendingStart = nil
-        callback?(["ok": true, "route": route, "routeVerified": route == "car-phone-line" || route == "phone-speaker-fallback" || route == "car", "fallback": route == "phone-speaker-fallback"])
+        callback?(["ok": true, "route": route, "routeVerified": route == "car" || route == "bluetooth" || route == "phone", "fallback": false])
     }
     // Local acknowledgement, NOT a road alarm. No AVAudioSession changes or HFP negotiation.
     @objc public func reportClick(_ call: CAPPluginCall) {
@@ -357,6 +540,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let stage = call.getInt("roadAlertStage") ?? 0
             let capped = !id.isEmpty && (1...5).contains(stage)
             if capped {
+                if self.watchOn && !self.tripCanAlert { call.resolve(["ok":false,"reason":"trip_standby"]); return }
                 if self.busy { call.resolve(["ok": false, "busy": true]); return }
                 if !self.claimRoadStage(id, stage) {
                     call.resolve(["ok": true, "skipped": true, "route": "already-alerted"]); return
@@ -374,6 +558,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 u.voice = AVSpeechSynthesisVoice(language: "en-US")
                 self.utterance = u
                 self.pendingText = ""
+                self.speech.usesApplicationAudioSession = true
                 self.speech.speak(u)
             } else { self.finish(success: flag, reason: flag ? "completed" : "playback_failed") }
         }
@@ -415,16 +600,17 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc private func routeChanged(_ notification: Notification) {
         DispatchQueue.main.async {
+            self.updateTrip()
             guard self.busy, self.pendingStart == nil else { return }
-            if self.callRouted && !self.session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
-                self.finish(success:false,reason:"hands_free_disconnected")
-            } else if self.speakerOverride && !self.session.currentRoute.outputs.contains(where: { $0.portType == .builtInSpeaker }) {
-                self.finish(success:false,reason:"speaker_route_changed")
+            if self.session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                self.finish(success:false,reason:"hands_free_route_not_allowed")
             }
         }
     }
     private func finish(success: Bool = true, reason: String = "completed") {
         let wasBusy = busy
+        let wasSpeed = speedPlaying
+        speedPlaying = false
         let start = pendingStart
         let end = pendingFinish
         pendingStart = nil; pendingFinish = nil
@@ -434,17 +620,14 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         player?.delegate = nil; player?.stop(); player = nil
         utterance = nil; pendingText = ""
         if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
-        if speakerOverride { try? session.overrideOutputAudioPort(.none); speakerOverride = false }
-        if activeSession { try? session.setPreferredInput(nil) }
-        callRouted = false
         if activeSession {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             activeSession = false
         }
-        try? session.setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
+        // Leave the audio session deactivated. Do not reconfigure it during a real call.
         if wasBusy {
             lastAlertResult = success ? "completed" : reason
-            notifyListeners("alertEnded", data: ["route": lastAlertRoute, "ok": success, "reason": reason])
+            if bridgeReady && !wasSpeed { notifyListeners("alertEnded", data: ["route": lastAlertRoute, "ok": success, "reason": reason]) }
         }
         start?(["ok": false, "reason": reason])
         end?(success)
@@ -460,7 +643,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     @objc public func setAlertData(_ call: CAPPluginCall) {
         let enabled = call.getBool("enabled") ?? true
         let sound = call.getString("sound") ?? "voice"
-        let speed = call.getBool("speedAlert") ?? true
+        let speed = call.getBool("speedSound") == true
         let meters = num(call.options["alertM"]) ?? 3000
         let suppliedKey = call.getString("reportKey") ?? ""
         let blocked = Set((call.options["blockedIds"] as? [String]) ?? [])
@@ -482,7 +665,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         var ws: [NoowWay] = []
         if let raw = call.options["ways"] as? [Any] {
             for case let o as [String: Any] in raw {
-                guard let lim = num(o["l"]), lim.isFinite, lim > 0, lim <= 200, let arr = o["p"] as? [Any] else { continue }
+                guard let lim = num(o["l"]), lim.isFinite, lim >= 0, lim <= 200, let arr = o["p"] as? [Any] else { continue }
                 var c: [CLLocationCoordinate2D] = []
                 for case let q as [Any] in arr where q.count >= 2 {
                     if let la = num(q[0]), let lo = num(q[1]), la.isFinite, lo.isFinite, abs(la)<=90, abs(lo)<=180 { c.append(CLLocationCoordinate2D(latitude: la, longitude: lo)) }
@@ -498,7 +681,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 self.trafficKey = suppliedTrafficKey
             }
             // Preserve newly fetched native incidents if a background WebView wakes briefly.
-            let nativeLocal = UIApplication.shared.applicationState != .active && !self.trafficKey.isEmpty ? self.points.filter { $0.local && ($0.expires ?? 0) > Date().timeIntervalSince1970*1000 } : []
+            let nativeLocal = !self.phoneForeground && !self.trafficKey.isEmpty ? self.points.filter { $0.local && ($0.expires ?? 0) > Date().timeIntervalSince1970*1000 } : []
             let freshIds = Set(pts.map { $0.id })
             self.points = pts.filter { self.trafficKey != "" || !$0.local } + nativeLocal.filter { !freshIds.contains($0.id) }
             let webFlowAt = Date(timeIntervalSince1970: (self.num(call.options["trafficFlowAt"]) ?? 0)/1000)
@@ -514,12 +697,19 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             self.lastAudioAttempt = self.lastAudioAttempt.filter { ids.contains($0.key) || $0.key == "speed" }
             self.soundMode = sound
             self.speedOn = speed
+            if !speed && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
             self.alertMeters = meters.isFinite ? max(100,min(2000,meters)) : 2000
-            if enabled { self.startWatch() } else { self.stopWatch() }
+            self.autoStopTrip = call.getBool("autoStopTrip") == true
+            self.autoCarTrip = call.getBool("autoCarTrip") != false
+            self.webManualNavigation = call.getBool("manualNavigation") == true
+            self.trip.manualNavigation = self.webManualNavigation || self.carPlayNavigation
+            self.watchRequested = enabled
+            self.persistAutomation(enabled)
+            if enabled { self.startWatch(); self.updateRecoveryMonitoring(); self.updateTrip() } else { self.stopWatch() }
             call.resolve(["ok": true, "points": pts.count, "ways": self.ways.count, "watching": self.watchOn])
         }
     }
-    // test from Settings: lock the phone, 15 s later the phone itself speaks (camera, then speed)
+    // Lock test plays only the camera prompt.
     @objc public func lockTest(_ call: CAPPluginCall) {
         let delay = Double(call.getInt("seconds") ?? 15)
         DispatchQueue.main.async {
@@ -527,7 +717,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             var bg: UIBackgroundTaskIdentifier = .invalid
             bg = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                let off = UIApplication.shared.applicationState != .active
+                let off = !self.phoneForeground
                 self.postNotification(id: "noow-locktest", title: "NooW test · Fixed camera", body: "Limit 50 · " + (off ? "screen was off ✓" : "screen was on"))
                 self.startAlert(fixed: true, count: 1, text: "Test. Fixed camera ahead, limit 50.", completion: { r in
                     let played = (r["ok"] as? Bool) == true
@@ -537,8 +727,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                         self.postNotification(id: "noow-locktest", title: "NooW test failed", body: route, audible: true)
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                        self.startAlert(fixed: false, count: 1, text: "Test. Slow down. Speed limit 50.", completion: { _ in })
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
+                        if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
                     }
                 })
             }
@@ -569,12 +758,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         let auth = CLLocationManager.authorizationStatus()
         guard auth == .authorizedAlways || auth == .authorizedWhenInUse else { watchOn = false; return }
-        m.startUpdatingLocation()
         watchOn = true
+        m.startUpdatingLocation()
+        updateRecoveryMonitoring()
     }
     private func stopWatch() {
+        let wasWatching = watchOn
         lm?.stopUpdatingLocation()
+        lm?.stopMonitoringSignificantLocationChanges()
+        recoveryArmed = false; recoveryRestored = false
+        UserDefaults.standard.removeObject(forKey: recoveryKey)
         watchOn = false
+        watchRequested = false
+        tripTimer?.cancel(); tripTimer = nil; tripTimerAt = nil
+        trip.reset(); lastTripSignature = ""
+        if wasWatching && bridgeReady { notifyListeners("tripState", data: tripInfo()) }
         watcherGeneration += 1
         trafficGeneration += 1
         nativeFlowBusy=false; nativeIncidentBusy=false
@@ -583,7 +781,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         ways.removeAll()
         alerted.removeAll()
         lastAudioAttempt.removeAll()
-        overSince = nil
+        overSince = nil; belowSince = nil
     }
     // Only a public Supabase key is accepted; never a service-role/secret key.
     private func isPublicKey(_ key: String) -> Bool {
@@ -612,7 +810,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             DispatchQueue.main.async {
                 guard let self = self, self.watcherGeneration == generation else { return }
                 self.reportBusy = false
-                guard self.watchOn, UIApplication.shared.applicationState != .active,
+                guard self.watchOn, !self.phoneForeground,
                     let res = response as? HTTPURLResponse else { return }
                 if res.statusCode == 423 { self.stopWatch(); return }
                 guard res.statusCode == 200,
@@ -673,7 +871,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
             DispatchQueue.main.async {
                 guard let self = self, self.trafficGeneration == generation else { return }
-                guard self.watchOn, UIApplication.shared.applicationState != .active,
+                guard self.watchOn, !self.phoneForeground,
                     (response as? HTTPURLResponse)?.statusCode == 200,
                     let data = data, data.count < 3_000_000,
                     let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { done(nil,false); return }
@@ -768,7 +966,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 requestTraffic(url,generation:gen) { [weak self] json,ok in
                     guard let self=self else { return }
                     self.nativeIncidentBusy=false
-                    guard self.watchOn, UIApplication.shared.applicationState != .active else { return }
+                    guard self.watchOn, !self.phoneForeground else { return }
                     guard ok, let json=json, json["incidents"] is [[String:Any]] else { self.incidentRetryAt=Date().addingTimeInterval(240+Double.random(in:0...30));return }
                     self.points.removeAll { $0.local && $0.id.hasPrefix("ti-") }
                     self.points += self.incidentPoints(json,loc:loc)
@@ -789,7 +987,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             requestTraffic(url,generation:gen) { [weak self] json,ok in
                 guard let self=self else { return }
                 self.nativeFlowBusy=false
-                guard self.watchOn, UIApplication.shared.applicationState != .active else { return }
+                guard self.watchOn, !self.phoneForeground else { return }
                 guard ok,let json=json,json["flowSegmentData"] is [String:Any] else { self.flowRetryAt=Date().addingTimeInterval(120+Double.random(in:0...30));return }
                 self.flowPoint(json,loc:loc,ahead:ahead);self.lastTrafficSuccess=Date()
             }
@@ -829,11 +1027,48 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         guard let chosen = best else { return nil }
         if candidates.contains(where: { $0.1 != chosen.1 && $0.0 <= chosen.0 + max(6,loc.horizontalAccuracy*0.55) }) { return nil }
-        return chosen.1
+        return chosen.1 > 0 ? chosen.1 : nil
     }
-    private func threshold(_ limit: Int) -> Double {
-        let t: [Int: Int] = [40: 60, 50: 70, 60: 80, 80: 100, 100: 130, 120: 140, 130: 150]
-        return Double(t[limit] ?? (limit + 20))
+    // Shared foreground/background speeding episode. Missing data cannot re-arm it.
+    private func observeSpeed(kmh: Double, limit: Double, enabled: Bool, mode: String, mayPlay: Bool = true) {
+        let now = Date()
+        if now.timeIntervalSince(lastSpeedSample) > 4 { overSince = nil; belowSince = nil }
+        lastSpeedSample = now
+        guard enabled, kmh.isFinite, kmh >= 0 else {
+            overSince = nil; belowSince = nil; return
+        }
+        if kmh <= 2 {
+            overSince = nil
+            if belowSince == nil { belowSince = now }
+            if now.timeIntervalSince(belowSince!) >= 5 { speedEpisodePlayed = false }
+            return
+        }
+        guard limit.isFinite, limit > 0, limit <= 200 else { overSince = nil; belowSince = nil; return }
+        if kmh <= limit {
+            overSince = nil
+            if belowSince == nil { belowSince = now }
+            if now.timeIntervalSince(belowSince!) >= 5 { speedEpisodePlayed = false }
+            return
+        }
+        belowSince = nil
+        guard kmh >= limit + 3 else { overSince = nil; return }
+        if overSince == nil { overSince = now }
+        guard !speedEpisodePlayed, now.timeIntervalSince(overSince!) >= 2, mayPlay, !busy, mode != "off" else { return }
+        speedEpisodePlayed = true
+        if mode == "vibrate" { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate); return }
+        startAlert(fixed:false,count:1,text:"",asset:"speed-warning",completion:{ _ in })
+    }
+    @objc public func speedObservation(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            // Ignore delayed foreground messages once app is in background.
+            guard self.phoneForeground else { call.resolve(["ok":false]); return }
+            let on = call.getBool("enabled") == true
+            self.speedOn=on
+            if !on && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
+            self.observeSpeed(kmh:self.num(call.options["kmh"]) ?? -1,limit:self.num(call.options["limit"]) ?? 0,
+                              enabled:on && (!self.watchOn || self.tripCanAlert),mode:call.getString("sound") ?? "voice")
+            call.resolve(["ok":true])
+        }
     }
     private var lastAudioAttempt: [String: Date] = [:]
     private func say(_ text: String, fixed: Bool, count: Int, title: String, body: String, key: String, capped: Bool = false, completed: @escaping (Bool) -> Void) {
@@ -855,18 +1090,29 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard watchOn, let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65,
             abs(loc.timestamp.timeIntervalSinceNow) <= 30 else { return }
+        // Track trip lifecycle before the foreground short-circuit; the WebView may be suspended.
+        let nowDate = Date()
+        updateTripCar(at: nowDate)
+        if loc.speed.isFinite && loc.speed >= 0 { trip.sample(kmh:loc.speed*3.6,at:loc.timestamp) }
+        updateTrip(nowDate)
+        guard tripCanAlert else { return }
         // the page does the alerts while it is on the screen
-        if UIApplication.shared.applicationState == .active { return }
+        if phoneForeground { return }
         let here = loc.coordinate
         let moving = loc.speed > 3 && loc.course >= 0
         let now = Date().timeIntervalSince1970 * 1000
-        if moving { refreshCommunity(loc) }
+        if moving {
+            refreshCommunity(loc)
+            if !offlineFixedReady && !offlineFixedLoading { loadBundledCameras() }
+        }
         refreshTraffic(loc)
         points.removeAll { !$0.fixed && ($0.expires ?? 0) <= now }
         if lastAudioAttempt.count > 4000 { lastAudioAttempt = lastAudioAttempt.filter { Date().timeIntervalSince($0.value) < 1800 } }
         // cameras and reports
         var next: (NoowPoint, Double, Int)? = nil
-        for p in points {
+        let hasNearbyWebFixed = points.contains { $0.fixed && loc.distance(from:CLLocation(latitude:$0.lat,longitude:$0.lon)) < 15000 }
+        let candidates = hasNearbyWebFixed ? points : points + nearbyBundledCameras(loc)
+        for p in candidates {
             let d = loc.distance(from: CLLocation(latitude: p.lat, longitude: p.lon))
             if d > alertMeters + 1500 { alerted.removeValue(forKey: p.id); continue }
             if d > alertMeters || blockedIds.contains(p.id) { continue }
@@ -892,17 +1138,19 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             lastWatchAlert = Date()
             return
         }
-        // speed limit
-        guard speedOn, Date().timeIntervalSince(waysAt) < 300, loc.speed > 0, let limit = limitHere(loc) else { overSince = nil; return }
-        let kmh = loc.speed * 3.6
-        if kmh >= threshold(limit) {
-            if overSince == nil { overSince = Date() }
-            if Date().timeIntervalSince(overSince!) > 2.5 && Date().timeIntervalSince(lastOver) > 45 && !busy {
-                if Date().timeIntervalSince(lastAudioAttempt["speed"] ?? .distantPast) >= 8 {
-                    say("Slow down. Speed limit \(limit)", fixed: false, count: 1, title: "NooW · Speed limit \(limit)", body: "Slow down", key: "speed", completed: { [weak self] ok in if ok { self?.lastOver = Date() } })
-                }
-            }
-        } else { overSince = nil }
+        // Only confirmed mapped limits, no voice and no repeated interval alarm.
+        let limit = Date().timeIntervalSince(waysAt) < 300 ? limitHere(loc) : nil
+        observeSpeed(kmh:loc.speed >= 0 ? loc.speed*3.6 : -1,limit:Double(limit ?? 0),enabled:speedOn,mode:soundMode)
+    }
+    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let auth = manager.authorizationStatus
+        if auth == .denied || auth == .restricted { if watchOn || watchRequested { stopWatch() }; return }
+        if watchRequested && !watchOn { startWatch(); updateTrip() }
+        updateRecoveryMonitoring()
+    }
+    public func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
+        // A pause is unexpected for the armed native watcher. Ask CoreLocation to resume.
+        if watchRequested && watchOn { manager.startUpdatingLocation(); updateRecoveryMonitoring() }
     }
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }
@@ -911,6 +1159,6 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
 class NoowAudioViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
-        bridge?.registerPluginInstance(NoowAudioPlugin())
+        bridge?.registerPluginInstance(NoowAudioPlugin.shared)
     }
 }
