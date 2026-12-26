@@ -11,7 +11,7 @@ workflows:
       xcode: latest
       vars:
         # Opt in only after Apple grants the navigation entitlement.
-        NOOW_CARPLAY_ENABLED: "0"
+        NOOW_CARPLAY_ENABLED: "1"
         TEAM_ID: XA2N5XMGHS
         RUNNER_TEMP: /tmp/noow
         GITHUB_STEP_SUMMARY: /tmp/noow/summary.md
