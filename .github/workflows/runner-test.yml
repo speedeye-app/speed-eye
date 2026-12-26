@@ -1,0 +1,19 @@
+name: NooW macOS Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac-test:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Verify macOS runner
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          echo "Runner OK"
