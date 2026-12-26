@@ -337,6 +337,11 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
 
     public override func load() {
         bridgeReady = true
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--noow-bridge-smoke") {
+            NSLog("NooW v276 smoke: plugin load executed")
+        }
+#endif
         prepareNative()
         restoreAutomation()
     }
@@ -417,7 +422,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 275, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 276, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
             let hands: Bool = self.handsFreePort() != nil
             d["bridgeRegistered"] = self.bridgeReady
@@ -438,17 +443,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             d["backgroundRefresh"] = UIApplication.shared.backgroundRefreshStatus == .available
             for (key,value) in self.tripInfo() { d[key] = value }
 #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--noow-bridge-smoke") {
+                NSLog("NooW v276 smoke: getStatus received; bridgeRegistered=%@", self.bridgeReady ? "yes" : "no")
+            }
             // CI-only round trip: JS must first receive the native response, then
             // acknowledge the exact version. Never available in a device build.
             if ProcessInfo.processInfo.arguments.contains("--noow-bridge-smoke"),
                call.getBool("bridgeSmokeAck") == true,
-               call.getInt("watchVersion") == 275,
+               call.getInt("watchVersion") == 276,
                self.bridgeReady {
+                NSLog("NooW v276 smoke: JS received Swift status and acknowledged v276")
                 do {
                     let directory = try FileManager.default.url(for: .documentDirectory,
                         in: .userDomainMask, appropriateFor: nil, create: true)
                     let result = try JSONSerialization.data(withJSONObject: [
-                        "watchVersion": 275, "bridgeRegistered": true,
+                        "watchVersion": 276, "bridgeRegistered": true,
                         "callRoute": self.callRoute, "roundTrip": true
                     ])
                     try result.write(to: directory.appendingPathComponent("noow-bridge-smoke.json"), options: .atomic)
@@ -1186,6 +1195,11 @@ class NoowAudioViewController: CAPBridgeViewController {
             assertionFailure("NooW: Capacitor bridge not initialized")
             return
         }
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--noow-bridge-smoke") {
+            NSLog("NooW v276 smoke: active custom controller %@", String(describing: type(of: self)))
+        }
+#endif
         bridge.registerPluginInstance(NoowAudioPlugin.shared)
     }
 }

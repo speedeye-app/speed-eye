@@ -17,7 +17,7 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
-echo "NooW v275: selecting an iPhone simulator for mandatory native bridge test"
+echo "NooW v276: selecting an iPhone simulator for mandatory native bridge test"
 xcrun simctl list devices available -j > "$TMP/devices.json"
 UDID=$(python3 - "$TMP/devices.json" <<'PY'
 import json,re,sys
@@ -62,18 +62,21 @@ c.pop("appStartPath",None)
 p.write_text(json.dumps(c))
 (app/"public").mkdir(exist_ok=True)
 (app/"public/index.html").write_text("""<!doctype html><meta charset="utf-8"><title>NooW bridge smoke</title>
+<body>Checking native bridge
 <script>
 (async function(){
-  const deadline=Date.now()+20000;
+  if(document.readyState==='loading') await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));
+  const deadline=Date.now()+30000;
+  const bounded=(promise)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('Swift response timed out')),10000))]);
   while(Date.now()<deadline){
     const C=window.Capacitor;
     const h=C?.PluginHeaders?.find?.(p=>p.name==='NoowAudio');
     if(h && typeof C.nativePromise==='function'){
       const names=h.methods.map(m=>m.name);
       if(!['getStatus','playAlert','reportClick','speedObservation','setAlertData','getCarState','setCallRoute'].every(m=>names.includes(m)))throw Error('Missing plugin methods');
-      const s=await C.nativePromise('NoowAudio','getStatus',{});
-      if(s.available!==true || s.bridgeRegistered!==true || s.watchVersion!==275 || s.callRoute!==false)throw Error('Invalid native response');
-      await C.nativePromise('NoowAudio','getStatus',{bridgeSmokeAck:true,watchVersion:s.watchVersion});
+      const s=await bounded(C.nativePromise('NoowAudio','getStatus',{}));
+      if(s.available!==true || s.bridgeRegistered!==true || s.watchVersion!==276 || s.callRoute!==false)throw Error('Invalid native response');
+      await bounded(C.nativePromise('NoowAudio','getStatus',{bridgeSmokeAck:true,watchVersion:s.watchVersion}));
       document.body.textContent='NooW bridge verified';
       return;
     }
@@ -81,7 +84,7 @@ p.write_text(json.dumps(c))
   }
   throw Error('NoowAudio header missing');
 })().catch(e=>{document.body.textContent=String(e);console.error(e)});
-</script><body>Checking native bridge</body>""")
+</script></body>""")
 PY
 # macOS may require an ad-hoc signature after replacing local test resources.
 codesign --force --deep --sign - "$APP"
@@ -96,8 +99,8 @@ for i in $(seq 1 60); do
     python3 - "$REPORT" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d=={"watchVersion":275,"bridgeRegistered":True,"callRoute":False,"roundTrip":True},d
-print("PASS: NooW native v275 header, Swift response, JavaScript round trip and call-route disabled.")
+assert d=={"watchVersion":276,"bridgeRegistered":True,"callRoute":False,"roundTrip":True},d
+print("PASS: NooW native v276 header, Swift response, JavaScript round trip and call-route disabled.")
 PY
     cp "$REPORT" "$RUNNER_TEMP/bridge-smoke-result.json"
     exit 0
@@ -105,5 +108,7 @@ PY
   sleep 1
 done
 echo "error: NoowAudio failed native bridge round trip. TestFlight upload blocked."
-xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "App"' > "$RUNNER_TEMP/bridge-smoke-runtime.log" 2>/dev/null || true
+xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "App"' > "$RUNNER_TEMP/bridge-smoke-runtime.log" 2>/dev/null || true
+echo "Native smoke milestones:"
+grep -F "NooW v276 smoke:" "$RUNNER_TEMP/bridge-smoke-runtime.log" || echo "No custom controller/plugin milestones recorded"
 exit 1
