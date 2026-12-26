@@ -152,7 +152,7 @@ workflows:
         app.add_file_references([group.new_reference('NoowAudioPlugin.swift')])
         project.save
         RUBY
-        sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="NoowAudioViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
+        python3 speed-eye-app-v2/native-ios/install-native-controller.py ios/App/App/Base.lproj/Main.storyboard NoowAudioViewController
         grep -q NoowAudioViewController ios/App/App/Base.lproj/Main.storyboard
         # Install a single early native watcher for significant-location relaunch.
         python3 speed-eye-app-v2/native-ios/install-recovery.py ios/App/App
@@ -437,7 +437,7 @@ workflows:
         proj.save
         puts 'Live Activity target added'
         SEFILE
-        sed -i '' 's/customClass="NoowAudioViewController"/customClass="MainViewController"/' ios/App/App/Base.lproj/Main.storyboard
+        python3 speed-eye-app-v2/native-ios/install-native-controller.py ios/App/App/Base.lproj/Main.storyboard MainViewController
         grep -q MainViewController ios/App/App/Base.lproj/Main.storyboard
         /usr/libexec/PlistBuddy -c "Add :NSSupportsLiveActivities bool true" ios/App/App/Info.plist || /usr/libexec/PlistBuddy -c "Set :NSSupportsLiveActivities true" ios/App/App/Info.plist
         ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
@@ -462,6 +462,8 @@ workflows:
         </dict></plist>
         EOF
         build_and_upload() {
+          # Mandatory simulator bridge round-trip before every archive, including fallback.
+          bash speed-eye-app-v2/native-ios/native-bridge-smoke.sh speed-eye-app-v2 || return 1
           if [ "${NOOW_CARPLAY_ENABLED:-0}" = "1" ]; then
             bash speed-eye-app-v2/native-ios/build-carplay.sh speed-eye-app-v2 "$((100 + ${BUILD_NUMBER:-1}))"
             return $?
@@ -533,3 +535,6 @@ workflows:
       - /tmp/noow/build.log
       - /tmp/noow/upload.log
       - /tmp/noow/summary.md
+      - /tmp/noow/bridge-smoke-build.log
+      - /tmp/noow/bridge-smoke-result.json
+      - /tmp/noow/bridge-smoke-runtime.log
