@@ -19,6 +19,6 @@ c=json.loads(config.read_text())
 # Register exactly one shared instance from NoowAudioViewController. A second
 # auto-instantiated plugin would otherwise produce duplicate CLLocationManager/alerts.
 items=c.get("packageClassList",[])
-c["packageClassList"]=[n for n in items if n!="NoowAudioPlugin"]
+c["packageClassList"]=[n for n in items if n.rsplit(".",1)[-1]!="NoowAudioPlugin"]
 config.write_text(json.dumps(c,indent=2)+"\n")
 print("Native recovery bootstrap installed; duplicate NoowAudioPlugin auto-registration removed.")

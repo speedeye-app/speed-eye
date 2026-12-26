@@ -417,9 +417,11 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     @objc public func getStatus(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 261, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
+            var d: [String: Any] = ["available": true, "busy": self.busy, "route": self.output(), "watch": true, "watchVersion": 275, "liveReportsAt": self.lastReportSuccess.timeIntervalSince1970, "watching": self.watchOn, "points": self.points.count, "ways": self.ways.count, "lastTest": self.lastTest,
                 "location": Int(CLLocationManager.authorizationStatus().rawValue), "bg": self.lm?.allowsBackgroundLocationUpdates ?? false]
             let hands: Bool = self.handsFreePort() != nil
+            d["bridgeRegistered"] = self.bridgeReady
+            d["nativeBuild"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
             d["carPlayConnected"] = self.carPlayConnected
             d["callRoute"] = self.callRoute
             d["handsFree"] = hands
@@ -435,6 +437,27 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             d["preciseLocation"] = self.lm?.accuracyAuthorization == .fullAccuracy
             d["backgroundRefresh"] = UIApplication.shared.backgroundRefreshStatus == .available
             for (key,value) in self.tripInfo() { d[key] = value }
+#if targetEnvironment(simulator)
+            // CI-only round trip: JS must first receive the native response, then
+            // acknowledge the exact version. Never available in a device build.
+            if ProcessInfo.processInfo.arguments.contains("--noow-bridge-smoke"),
+               call.getBool("bridgeSmokeAck") == true,
+               call.getInt("watchVersion") == 275,
+               self.bridgeReady {
+                do {
+                    let directory = try FileManager.default.url(for: .documentDirectory,
+                        in: .userDomainMask, appropriateFor: nil, create: true)
+                    let result = try JSONSerialization.data(withJSONObject: [
+                        "watchVersion": 275, "bridgeRegistered": true,
+                        "callRoute": self.callRoute, "roundTrip": true
+                    ])
+                    try result.write(to: directory.appendingPathComponent("noow-bridge-smoke.json"), options: .atomic)
+                } catch {
+                    call.reject("NooW simulator smoke receipt could not be written")
+                    return
+                }
+            }
+#endif
             call.resolve(d)
         }
     }
@@ -1159,6 +1182,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
 class NoowAudioViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
-        bridge?.registerPluginInstance(NoowAudioPlugin.shared)
+        guard let bridge = bridge else {
+            assertionFailure("NooW: Capacitor bridge not initialized")
+            return
+        }
+        bridge.registerPluginInstance(NoowAudioPlugin.shared)
     }
 }
