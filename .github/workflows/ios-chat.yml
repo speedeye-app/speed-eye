@@ -86,7 +86,7 @@ jobs:
           P=ios/App/App/Info.plist
           B=/usr/libexec/PlistBuddy
           $B -c "Delete :CFBundleDisplayName" $P || true
-          $B -c "Add :CFBundleDisplayName string NooW Chat" $P
+          $B -c "Add :CFBundleDisplayName string NooW" $P
           $B -c "Add :NSCameraUsageDescription string NooW Chat uses the camera for video calls." $P
           $B -c "Add :NSMicrophoneUsageDescription string NooW Chat uses the microphone for voice and video calls." $P
           $B -c "Add :NSPhotoLibraryUsageDescription string NooW Chat uses your photos and videos to send them in chats and for your profile picture." $P
