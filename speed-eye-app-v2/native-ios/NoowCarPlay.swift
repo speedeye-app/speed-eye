@@ -29,6 +29,14 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     private var segments: [Segment] = []
     private var instructions: [(distance: Double, text: String)] = []
     private var routeLength: Double = 0
+    // v264: own camera so the map is 3D, turns with the car and zooms with the buttons
+    private var is3D = true
+    private var following = true
+    private var camDistance: Double = 650
+    private var threeDButton: CPMapButton?
+    // v264: speed and speed-limit sign on the car screen, like on the phone
+    private var speedLabel: UILabel?
+    private var limitLabel: UILabel?
 
     private struct Segment {
         let a: MKMapPoint
@@ -45,24 +53,93 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         map.showsUserLocation = true
         map.isUserInteractionEnabled = false
         map.showsBuildings = true
+        map.isPitchEnabled = true
+        map.showsCompass = false
+        if #available(iOS 16.0, *) {
+            let cfg = MKStandardMapConfiguration()
+            cfg.elevationStyle = .realistic
+            cfg.showsTraffic = true
+            map.preferredConfiguration = cfg
+        } else {
+            map.showsTraffic = true
+        }
         let root = UIViewController()
         root.view = map
         window.rootViewController = root
         self.map = map
+        let sign = UILabel()
+        sign.translatesAutoresizingMaskIntoConstraints = false
+        sign.textAlignment = .center
+        sign.font = UIFont.systemFont(ofSize: 22, weight: .heavy)
+        sign.textColor = .black
+        sign.backgroundColor = .white
+        sign.layer.cornerRadius = 29
+        sign.layer.borderWidth = 6
+        sign.layer.borderColor = UIColor.systemRed.cgColor
+        sign.clipsToBounds = true
+        sign.adjustsFontSizeToFitWidth = true
+        sign.text = "?"
+        let speed = UILabel()
+        speed.translatesAutoresizingMaskIntoConstraints = false
+        speed.textAlignment = .center
+        speed.font = UIFont.monospacedDigitSystemFont(ofSize: 22, weight: .heavy)
+        speed.textColor = .white
+        speed.backgroundColor = UIColor(white: 0.07, alpha: 0.92)
+        speed.layer.cornerRadius = 29
+        speed.layer.borderWidth = 3
+        speed.layer.borderColor = UIColor.white.cgColor
+        speed.clipsToBounds = true
+        speed.adjustsFontSizeToFitWidth = true
+        speed.text = "0"
+        map.addSubview(sign)
+        map.addSubview(speed)
+        NSLayoutConstraint.activate([
+            sign.widthAnchor.constraint(equalToConstant: 58), sign.heightAnchor.constraint(equalToConstant: 58),
+            speed.widthAnchor.constraint(equalToConstant: 58), speed.heightAnchor.constraint(equalToConstant: 58),
+            sign.leadingAnchor.constraint(equalTo: map.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            sign.bottomAnchor.constraint(equalTo: map.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            speed.leadingAnchor.constraint(equalTo: sign.trailingAnchor, constant: 10),
+            speed.bottomAnchor.constraint(equalTo: sign.bottomAnchor)
+        ])
+        limitLabel = sign
+        speedLabel = speed
         let cp = CPMapTemplate()
         cp.mapDelegate = self
         cp.automaticallyHidesNavigationBar = false
+        cp.hidesButtonsWithNavigationBar = false
         template = cp
         cp.leadingNavigationBarButtons = [CPBarButton(title: "Search") { [weak self] _ in
             self?.openSearch()
+        }, CPBarButton(title: "Recent") { [weak self] _ in
+            self?.openRecent()
         }]
+        cp.trailingNavigationBarButtons = [CPBarButton(title: "Report") { [weak self] _ in
+            self?.openReport()
+        }]
+        // SF Symbols are not always drawn on CarPlay map buttons: use real bitmaps.
         let recenter = CPMapButton { [weak self] _ in
-            self?.map?.setUserTrackingMode(.followWithHeading, animated: true)
+            guard let self = self else { return }
+            self.following = true
+            if let fix = self.lastFix { self.applyCamera(fix, animated: true) }
         }
-        recenter.image = UIImage(systemName: "location.fill")
-        cp.mapButtons = [recenter]
+        recenter.image = NoowCarPlaySceneDelegate.buttonImage("location.fill", fallback: "Me")
+        let threeD = CPMapButton { [weak self] _ in
+            guard let self = self else { return }
+            self.is3D.toggle()
+            self.threeDButton?.image = NoowCarPlaySceneDelegate.buttonImage(self.is3D ? "view.2d" : "view.3d", fallback: self.is3D ? "2D" : "3D")
+            self.following = true
+            if let fix = self.lastFix { self.applyCamera(fix, animated: true) }
+        }
+        threeD.image = NoowCarPlaySceneDelegate.buttonImage("view.2d", fallback: "2D")
+        threeDButton = threeD
+        let zoomIn = CPMapButton { [weak self] _ in self?.zoom(by: 1 / 1.7) }
+        zoomIn.image = NoowCarPlaySceneDelegate.buttonImage("plus", fallback: "+")
+        let zoomOut = CPMapButton { [weak self] _ in self?.zoom(by: 1.7) }
+        zoomOut.image = NoowCarPlaySceneDelegate.buttonImage("minus", fallback: "-")
+        cp.mapButtons = [zoomIn, zoomOut, threeD, recenter]
         interfaceController.setRootTemplate(cp, animated: false) { _, _ in }
-        map.setUserTrackingMode(.followWithHeading, animated: false)
+        map.setUserTrackingMode(.none, animated: false)
+        following = true
         NoowAudioPlugin.shared.setCarPlayConnected(true)
         gpsWatchdog?.invalidate()
         gpsWatchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -84,8 +161,80 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         map?.showsUserLocation = false
         markers.removeAll()
         lastFix = nil; markerRefresh = .distantPast
+        speedLabel = nil; limitLabel = nil; threeDButton = nil
         map = nil; controller = nil; template = nil
         NoowAudioPlugin.shared.setCarPlayConnected(false)
+    }
+
+    private static func buttonImage(_ symbol: String, fallback: String) -> UIImage {
+        let size = CGSize(width: 30, height: 30)
+        let config = UIImage.SymbolConfiguration(pointSize: 21, weight: .bold)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let picture = renderer.image { _ in
+            if let sym = UIImage(systemName: symbol, withConfiguration: config)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2, width: s.width, height: s.height))
+            } else {
+                let text = fallback as NSString
+                let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14, weight: .heavy),
+                                                            .foregroundColor: UIColor.white]
+                let t = text.size(withAttributes: attrs)
+                text.draw(at: CGPoint(x: (size.width - t.width) / 2, y: (size.height - t.height) / 2), withAttributes: attrs)
+            }
+        }
+        return picture.withRenderingMode(.alwaysOriginal)
+    }
+
+    private func applyCamera(_ fix: CLLocation, animated: Bool) {
+        guard let map = map, following else { return }
+        let heading: CLLocationDirection = (fix.course >= 0 && fix.speed > 1.5) ? fix.course : map.camera.heading
+        let camera = MKMapCamera(lookingAtCenter: fix.coordinate, fromDistance: camDistance,
+                                 pitch: is3D ? 55 : 0, heading: heading)
+        map.setCamera(camera, animated: animated)
+    }
+
+    private func updateSpeedPanel(_ fix: CLLocation) {
+        let kmh = fix.speed >= 0 ? Int((fix.speed * 3.6).rounded()) : -1
+        speedLabel?.text = kmh >= 0 ? "\(kmh)" : "–"
+        let limit = NoowAudioPlugin.shared.carPlayLimit(at: fix)
+        if let l = limit {
+            limitLabel?.text = "\(l)"
+            limitLabel?.layer.borderColor = UIColor.systemRed.cgColor
+        } else {
+            limitLabel?.text = "?"
+            limitLabel?.layer.borderColor = UIColor.systemGray.cgColor
+        }
+        let over = limit != nil && kmh > (limit ?? 999)
+        speedLabel?.backgroundColor = over ? UIColor.systemRed : UIColor(white: 0.07, alpha: 0.92)
+    }
+
+    private func zoom(by factor: Double) {
+        camDistance = min(40_000, max(180, camDistance * factor))
+        following = true
+        if let fix = lastFix { applyCamera(fix, animated: true) }
+    }
+
+    private func openReport() {
+        guard let controller = controller, controller.presentedTemplate == nil else { return }
+        let send: (String) -> Void = { [weak self] kind in
+            guard let self = self else { return }
+            self.controller?.dismissTemplate(animated: true) { [weak self] _, _ in
+                guard let self = self else { return }
+                guard let fix = self.lastFix, abs(fix.timestamp.timeIntervalSinceNow) < 20, fix.horizontalAccuracy <= 50 else {
+                    self.alert("GPS unavailable", "Wait for a reliable location and try again."); return
+                }
+                NoowAudioPlugin.shared.carPlayReport(kind: kind, at: fix) { [weak self] ok, message in
+                    self?.alert(ok ? "Reported" : "Not sent", message)
+                }
+            }
+        }
+        let police = CPAlertAction(title: "Police / radar", style: .default) { _ in send("radar") }
+        let crash = CPAlertAction(title: "Crash", style: .destructive) { _ in send("crash") }
+        let cancel = CPAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.controller?.dismissTemplate(animated: true) { _, _ in }
+        }
+        controller.presentTemplate(CPAlertTemplate(titleVariants: ["What is on the road?"], actions: [police, crash, cancel]),
+                                   animated: true) { _, _ in }
     }
 
     private func openSearch() {
@@ -123,7 +272,50 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     func searchTemplate(_ searchTemplate: CPSearchTemplate, selectedResult item: CPListItem,
                         completionHandler: @escaping () -> Void) {
         defer { completionHandler() }
-        guard let place = item.userInfo as? MKMapItem, let fix = lastFix,
+        guard let place = item.userInfo as? MKMapItem else { return }
+        rememberPlace(place)
+        routeTo(place, from: searchTemplate)
+    }
+
+    // v264: the keyboard is blocked by Apple while the car moves, so recent destinations are one tap away.
+    private let recentKey = "noow.carplayRecent.v1"
+
+    private func rememberPlace(_ place: MKMapItem) {
+        let c = place.placemark.coordinate
+        guard CLLocationCoordinate2DIsValid(c) else { return }
+        let name = place.name ?? "Destination"
+        var list = (UserDefaults.standard.array(forKey: recentKey) as? [[String: Any]]) ?? []
+        list.removeAll { ($0["name"] as? String) == name }
+        list.insert(["name": name, "detail": place.placemark.title ?? "", "lat": c.latitude, "lon": c.longitude], at: 0)
+        UserDefaults.standard.set(Array(list.prefix(12)), forKey: recentKey)
+    }
+
+    private func openRecent() {
+        guard let controller = controller, navigation == nil else { return }
+        let rows = (UserDefaults.standard.array(forKey: recentKey) as? [[String: Any]]) ?? []
+        var items: [CPListItem] = []
+        for row in rows {
+            guard let lat = row["lat"] as? Double, let lon = row["lon"] as? Double else { continue }
+            let item = CPListItem(text: row["name"] as? String ?? "Destination", detailText: row["detail"] as? String)
+            item.handler = { [weak self] _, done in
+                defer { done() }
+                guard let self = self, let shown = self.controller?.topTemplate else { return }
+                let place = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)))
+                place.name = row["name"] as? String
+                self.routeTo(place, from: shown)
+            }
+            items.append(item)
+        }
+        if items.isEmpty {
+            alert("No recent places", "Search once while stopped; your places appear here.")
+            return
+        }
+        let list = CPListTemplate(title: "Recent", sections: [CPListSection(items: items)])
+        controller.pushTemplate(list, animated: true) { _, _ in }
+    }
+
+    private func routeTo(_ place: MKMapItem, from shown: CPTemplate) {
+        guard let fix = lastFix,
               abs(fix.timestamp.timeIntervalSinceNow) < 15, fix.horizontalAccuracy <= 50 else {
             alert("GPS unavailable", "Wait for a reliable location and try again."); return
         }
@@ -136,7 +328,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         let calculation = MKDirections(request: request); directions = calculation
         calculation.calculate { [weak self] response, _ in
             DispatchQueue.main.async {
-                guard let self, self.routeID == id, self.controller?.topTemplate === searchTemplate else { return }
+                guard let self, self.routeID == id, self.controller?.topTemplate === shown else { return }
                 guard let route = response?.routes.first, route.distance > 0,
                       route.polyline.pointCount >= 2 else {
                     self.alert("Route unavailable", "No driving route was returned. Try another destination."); return
@@ -150,6 +342,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
                 let trip = CPTrip(origin: origin, destination: place, routeChoices: [choice])
                 self.trip = trip
                 self.map?.addOverlay(route.polyline)
+                self.following = false
                 self.map?.setVisibleMapRect(route.polyline.boundingMapRect,
                     edgePadding: UIEdgeInsets(top: 45,left: 55,bottom: 45,right: 55), animated: true)
                 self.controller?.popToRootTemplate(animated: true) { [weak self] ok, _ in
@@ -171,7 +364,8 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         lastProgress = start.progress; progressAt = fix.timestamp
         navigation = mapTemplate.startNavigationSession(for: trip)
         mapTemplate.hideTripPreviews()
-        map?.setUserTrackingMode(.followWithHeading, animated: true)
+        following = true
+        applyCamera(fix, animated: true)
         NoowAudioPlugin.shared.setCarPlayNavigation(true)
         updateGuidance(fix)
     }
@@ -190,7 +384,8 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         route = nil; trip = nil; destination = nil
         template?.hideTripPreviews()
         NoowAudioPlugin.shared.setCarPlayNavigation(false)
-        map?.setUserTrackingMode(.followWithHeading, animated: true)
+        following = true
+        if let fix = lastFix { applyCamera(fix, animated: true) }
     }
 
     private func buildProgressGeometry(_ route: MKRoute) {
@@ -269,6 +464,8 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
               fix.horizontalAccuracy <= 50, abs(fix.timestamp.timeIntervalSinceNow) < 15 else { return }
         if let lastFix, lastFix.timestamp >= fix.timestamp { return }
         lastFix = fix
+        applyCamera(fix, animated: true)
+        updateSpeedPanel(fix)
         updateGuidance(fix)
         guard Date().timeIntervalSince(markerRefresh) >= 3 else { return }
         markerRefresh = Date()

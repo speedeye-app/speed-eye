@@ -155,6 +155,164 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         trip.manualNavigation = webManualNavigation || carPlayNavigation
         updateTrip()
     }
+    // v264: report a police check / radar or a crash from the CarPlay screen (same server function as the web app).
+    func carPlayReport(kind: String, at loc: CLLocation, completion: @escaping (Bool, String) -> Void) {
+        guard kind == "radar" || kind == "crash" else { completion(false, "Unknown report."); return }
+        var key = reportKey
+        if !isPublicKey(key), let d = UserDefaults.standard.dictionary(forKey: recoveryKey),
+           let saved = d["publicReportKey"] as? String, isPublicKey(saved) { key = saved }
+        guard isPublicKey(key) else { completion(false, "Open NooW on the phone once, then try again."); return }
+        guard let url = URL(string: "https://ajkrpwnvceemlnsltsbo.supabase.co/rest/v1/rpc/rk_submit_report_v2") else {
+            completion(false, "Server unavailable."); return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = "POST"
+        req.setValue(key, forHTTPHeaderField: "apikey")
+        if key.hasPrefix("eyJ") { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let heading: Double = (kind == "crash" || loc.course < 0 || loc.speed < 2) ? 360 : loc.course
+        let body: [String: Any] = ["p_lat": loc.coordinate.latitude, "p_lon": loc.coordinate.longitude,
+                                   "p_heading": heading, "p_road": "unknown road", "p_kind": kind,
+                                   "p_device": carPlayDeviceId()]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            var ok = false
+            var message = "Report was not accepted. Try again in a minute."
+            if let res = response as? HTTPURLResponse, res.statusCode == 200 {
+                ok = true
+                if let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let status = obj["status"] as? Int, status >= 300 {
+                    ok = false
+                    if let b = obj["body"] as? [String: Any], let e = b["error"] as? String, !e.isEmpty { message = e }
+                }
+            }
+            DispatchQueue.main.async { completion(ok, ok ? "Thanks, reported." : message) }
+        }.resume()
+    }
+    private func carPlayDeviceId() -> String {
+        let key = "noow.carplayDevice"
+        if let id = UserDefaults.standard.string(forKey: key), id.count == 36 { return id }
+        let id = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }
+    // v264: the speed limit for the CarPlay screen: the phone page's value while it is open, else the native road copy.
+    func carPlayLimit(at loc: CLLocation) -> Int? {
+        if Date().timeIntervalSince(webLimitAt) < 5 { return webLimit > 0 ? webLimit : nil }
+        ensureNativeRoads(loc)
+        return Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
+    }
+    func ensureNativeRoads(_ loc: CLLocation) {
+        let lat = loc.coordinate.latitude, lon = loc.coordinate.longitude
+        guard lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return }
+        if let b = nativeRoadsBox, Date().timeIntervalSince(waysAt) < 1800,
+           lat > b.s + 0.006, lat < b.n - 0.006, lon > b.w + 0.008, lon < b.e - 0.008 { return }
+        guard !nativeRoadsBusy, Date().timeIntervalSince(nativeRoadsTried) > 20 else { return }
+        nativeRoadsBusy = true
+        nativeRoadsTried = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let result = self.loadRoads(lat: lat, lon: lon)
+            DispatchQueue.main.async {
+                self.nativeRoadsBusy = false
+                if let r = result {
+                    self.ways = r.ways
+                    self.waysAt = Date()
+                    self.nativeRoadsBox = r.box
+                }
+            }
+        }
+    }
+    private final class JSONBox { var value: Any? = nil }
+    private func fetchJSON(_ address: String, timeout: Double) -> Any? {
+        guard let url = URL(string: address) else { return nil }
+        let req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: timeout)
+        let box = JSONBox()
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            if let res = response as? HTTPURLResponse, res.statusCode == 200, let data = data, data.count < 25_000_000 {
+                box.value = try? JSONSerialization.jsonObject(with: data)
+            }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + timeout + 2)
+        return box.value
+    }
+    // Runs on a background queue only (one load at a time).
+    private func loadRoads(lat: Double, lon: Double) -> (ways: [NoowWay], box: (s: Double, w: Double, n: Double, e: Double))? {
+        if roadRegions.isEmpty || Date().timeIntervalSince(roadRegionsAt) > 6 * 3600 {
+            var list: [(base: String, name: String, bbox: [Double])] = []
+            for base in roadBases {
+                guard let d = fetchJSON(base + "regions.json", timeout: 8) as? [String: Any],
+                      let regs = d["regions"] as? [[String: Any]] else { continue }
+                for r in regs {
+                    guard let name = r["name"] as? String, let bb = r["bbox"] as? [Any] else { continue }
+                    let nums = bb.compactMap { ($0 as? NSNumber)?.doubleValue }
+                    if nums.count == 4 { list.append((base: base, name: name, bbox: nums)) }
+                }
+            }
+            if list.isEmpty { list = [(base: roadBases[0], name: "kosovo", bbox: [20.0175, 41.853, 21.7778, 43.278])] }
+            roadRegions = list
+            roadRegionsAt = Date()
+        }
+        for r in roadRegions where lon >= r.bbox[0] && lon <= r.bbox[2] && lat >= r.bbox[1] && lat <= r.bbox[3] {
+            let id = r.base + r.name
+            if roadManifests[id] == nil, let m = fetchJSON(id + "/manifest.json", timeout: 8) as? [String: Any],
+               let cell = (m["cell"] as? NSNumber)?.doubleValue, cell > 0, let roads = m["roads"] as? [String] {
+                roadManifests[id] = (cell: cell, has: Set(roads))
+            }
+            guard let man = roadManifests[id] else { continue }
+            let cy = Int(floor(lat / man.cell)), cx = Int(floor(lon / man.cell))
+            guard man.has.contains("\(cy)_\(cx)") else { continue }
+            var found: [NoowWay] = []
+            for y in (cy - 1)...(cy + 1) {
+                for x in (cx - 1)...(cx + 1) {
+                    let key = "\(y)_\(x)"
+                    guard man.has.contains(key),
+                          let d = fetchJSON(id + "/roads/" + key + ".json", timeout: 10) as? [String: Any],
+                          let els = d["elements"] as? [[String: Any]] else { continue }
+                    for e in els { if let w = parseRoad(e) { found.append(w) } }
+                }
+            }
+            if found.isEmpty { return nil }
+            let box = (s: Double(cy - 1) * man.cell, w: Double(cx - 1) * man.cell,
+                       n: Double(cy + 2) * man.cell, e: Double(cx + 2) * man.cell)
+            return (ways: found, box: box)
+        }
+        return nil
+    }
+    private func roadSpeed(_ v: Any?) -> Int? {
+        guard let s = v as? String, let n = Int(s.trimmingCharacters(in: .whitespaces)), n > 0, n <= 200 else { return nil }
+        return n
+    }
+    private func parseRoad(_ e: [String: Any]) -> NoowWay? {
+        let tags = (e["tags"] as? [String: Any]) ?? (e["t"] as? [String: Any]) ?? [:]
+        var pts: [CLLocationCoordinate2D] = []
+        if let g = e["geometry"] as? [[String: Any]] {
+            for q in g {
+                if let la = (q["lat"] as? NSNumber)?.doubleValue, let lo = (q["lon"] as? NSNumber)?.doubleValue {
+                    pts.append(CLLocationCoordinate2D(latitude: la, longitude: lo))
+                }
+            }
+        } else if let g = e["g"] as? [Any] {
+            let nums = g.compactMap { ($0 as? NSNumber)?.doubleValue }
+            var i = 0
+            while i + 1 < nums.count {
+                pts.append(CLLocationCoordinate2D(latitude: nums[i], longitude: nums[i + 1]))
+                i += 2
+            }
+        }
+        guard pts.count >= 2 else { return nil }
+        let hw = tags["highway"] as? String ?? ""
+        let ow = tags["oneway"] as? String ?? ""
+        let round = (tags["junction"] as? String) == "roundabout"
+        let one = ["yes", "1", "true", "-1"].contains(ow) || (ow != "no" && (hw == "motorway" || round))
+        var limit = roadSpeed(tags["maxspeed"]) ?? 0
+        let fwd = roadSpeed(tags["maxspeed:forward"]), bwd = roadSpeed(tags["maxspeed:backward"])
+        if fwd != nil || bwd != nil { limit = (fwd != nil && fwd == bwd) ? (fwd ?? 0) : 0 }
+        if tags["maxspeed:conditional"] != nil { limit = 0 }
+        return NoowWay(limit: limit, pts: pts, one: one, rev: ow == "-1")
+    }
     func carPlayPoints(near loc: CLLocation) -> [NoowPoint] {
         let now = Date().timeIntervalSince1970 * 1000
         var seen = Set<String>()
@@ -304,6 +462,20 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     private var soundMode = "voice"
     private var speedOn = false
+    // v264: km/h over the posted limit before the speeding alarm (web Settings: +5/+10/+15/+25)
+    private var speedMargin: Double = 25
+    private var webLimit = 0
+    private var webLimitAt = Date.distantPast
+    // v264: own road + speed-limit data (same GitHub copy as the web app) for CarPlay and the locked phone
+    private var nativeRoadsBox: (s: Double, w: Double, n: Double, e: Double)? = nil
+    private var nativeRoadsBusy = false
+    private var nativeRoadsTried = Date.distantPast
+    private var roadRegions: [(base: String, name: String, bbox: [Double])] = []
+    private var roadRegionsAt = Date.distantPast
+    private var roadManifests: [String: (cell: Double, has: Set<String>)] = [:]
+    private let roadBases = ["https://raw.githubusercontent.com/speedeye-app/speed-eye/main/osm/",
+                             "https://raw.githubusercontent.com/speedeye-app/noow-maps/main/osm/"]
+    private func validMargin(_ v: Double?) -> Double? { guard let v = v, [5.0, 10.0, 15.0, 25.0].contains(v) else { return nil }; return v }
     private var alertMeters: Double = 3000
     private var overSince: Date?
     private var belowSince: Date?
@@ -362,7 +534,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private func persistAutomation(_ enabled: Bool) {
         guard enabled && autoStopTrip else { UserDefaults.standard.removeObject(forKey: recoveryKey); return }
         var d: [String: Any] = ["enabled": true, "car": autoCarTrip, "sound": soundMode,
-                                "speedSound": speedOn, "alertM": alertMeters]
+                                "speedSound": speedOn, "alertM": alertMeters, "speedOver": speedMargin]
         if isPublicKey(reportKey) { d["publicReportKey"] = reportKey }
         if let previous = UserDefaults.standard.dictionary(forKey: recoveryKey),
            NSDictionary(dictionary: previous).isEqual(to: d) { return }
@@ -377,6 +549,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let chosen = d["sound"] as? String ?? "voice"
         soundMode = ["voice","tone","vibrate","off"].contains(chosen) ? chosen : "voice"
         speedOn = d["speedSound"] as? Bool == true
+        if let m = validMargin(num(d["speedOver"])) { speedMargin = m }
         let meters = num(d["alertM"]) ?? 2000
         alertMeters = meters.isFinite ? min(2000,max(100,meters)) : 2000
         if let key = d["publicReportKey"] as? String, isPublicKey(key) { reportKey = key }
@@ -723,12 +896,14 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             self.blockedIds = blocked
             self.reportKey = self.isPublicKey(suppliedKey) ? suppliedKey : ""
             self.ways = ws
+            self.nativeRoadsBox = nil
             self.waysAt = Date(timeIntervalSince1970: (self.num(call.options["waysAt"]) ?? 0) / 1000)
             let ids = Set(self.points.map { $0.id })
             self.alerted = self.alerted.filter { ids.contains($0.key) }
             self.lastAudioAttempt = self.lastAudioAttempt.filter { ids.contains($0.key) || $0.key == "speed" }
             self.soundMode = sound
             self.speedOn = speed
+            if let m = self.validMargin(self.num(call.options["speedOver"])) { self.speedMargin = m }
             if !speed && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
             self.alertMeters = meters.isFinite ? max(100,min(2000,meters)) : 2000
             self.autoStopTrip = call.getBool("autoStopTrip") == true
@@ -1083,7 +1258,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             return
         }
         belowSince = nil
-        guard kmh >= limit + 3 else { overSince = nil; return }
+        guard kmh >= limit + speedMargin else { overSince = nil; return }
         if overSince == nil { overSince = now }
         guard !speedEpisodePlayed, now.timeIntervalSince(overSince!) >= 2, mayPlay, !busy, mode != "off" else { return }
         speedEpisodePlayed = true
@@ -1096,6 +1271,10 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             guard self.phoneForeground else { call.resolve(["ok":false]); return }
             let on = call.getBool("enabled") == true
             self.speedOn=on
+            if let m = self.validMargin(self.num(call.options["over"])) { self.speedMargin = m }
+            let shownLimit = self.num(call.options["limit"]) ?? 0
+            self.webLimit = shownLimit.isFinite && shownLimit > 0 && shownLimit <= 200 ? Int(shownLimit) : 0
+            self.webLimitAt = Date()
             if !on && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
             self.observeSpeed(kmh:self.num(call.options["kmh"]) ?? -1,limit:self.num(call.options["limit"]) ?? 0,
                               enabled:on && (!self.watchOn || self.tripCanAlert),mode:call.getString("sound") ?? "voice")
@@ -1171,7 +1350,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             return
         }
         // Only confirmed mapped limits, no voice and no repeated interval alarm.
-        let limit = Date().timeIntervalSince(waysAt) < 300 ? limitHere(loc) : nil
+        if !phoneForeground && (speedOn || carPlayConnected) { ensureNativeRoads(loc) }
+        let limit = Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
         observeSpeed(kmh:loc.speed >= 0 ? loc.speed*3.6 : -1,limit:Double(limit ?? 0),enabled:speedOn,mode:soundMode)
     }
     public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
