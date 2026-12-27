@@ -538,3 +538,267 @@ workflows:
       - /tmp/noow/bridge-smoke-build.log
       - /tmp/noow/bridge-smoke-result.json
       - /tmp/noow/bridge-smoke-runtime.log
+
+  # NooW Chat: the separate chat app (same steps as .github/workflows/ios-chat.yml)
+  noow-chat-ios:
+    name: NooW Chat iPhone (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      groups:
+      - noow_apple
+      node: '22'
+      xcode: latest
+      vars:
+        TEAM_ID: XA2N5XMGHS
+        RUNNER_TEMP: /tmp/noow
+        GITHUB_STEP_SUMMARY: /tmp/noow/summary.md
+    scripts:
+    - name: Prepare
+      script: |
+        set -eo pipefail
+        mkdir -p "$RUNNER_TEMP"
+        : > "$GITHUB_STEP_SUMMARY"
+        echo "Mac: $(sw_vers -productVersion)  Xcode: $(xcodebuild -version | head -1)"
+    - name: Apple key - verify before compiling
+      script: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PYKEY'
+        import os, re, uuid, base64
+        from pathlib import Path
+        def clean(value):
+            return value.strip().strip('"').strip("'").strip()
+        kid = clean(os.environ.get("ASC_KEY_ID", ""))
+        issuer = clean(os.environ.get("ASC_ISSUER_ID", ""))
+        if not re.fullmatch(r"[A-Z0-9]{10}", kid):
+            raise SystemExit("Invalid ASC_KEY_ID: expected a 10-character Apple key ID.")
+        try:
+            issuer = str(uuid.UUID(issuer))
+        except ValueError:
+            raise SystemExit("Invalid ASC_ISSUER_ID: expected a team Issuer ID (UUID), not the Team ID.")
+        raw = clean(os.environ.get("ASC_KEY_P8", "")).replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r", "")
+        raw = raw.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
+        body = "".join(raw.split())
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            if len(decoded) < 80:
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Invalid ASC_KEY_P8: expected the original Apple .p8 private key text.")
+        path = Path.home() / ".appstoreconnect" / "private_keys" / ("AuthKey_" + kid + ".p8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----\n")
+        path.chmod(0o600)
+        with open(os.environ["CM_ENV"], "a") as envfile:
+            envfile.write(f"ASC_KEY_ID={kid}\nASC_ISSUER_ID={issuer}\n")
+        with open(Path(os.environ["RUNNER_TEMP"]) / "apple-key-path", "w") as out:
+            out.write(str(path))
+        print("Apple key IDs and PEM format validated.")
+        PYKEY
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        openssl pkey -in "$KEY_FILE" -noout
+        # The cleaned values from CM_ENV become available in the NEXT script.
+    - name: Apple API - verify access to NooW Chat
+      script: |
+        set -euo pipefail
+        umask 077
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        export APP_STORE_CONNECT_KEY_IDENTIFIER="$ASC_KEY_ID"
+        export APP_STORE_CONNECT_ISSUER_ID="$ASC_ISSUER_ID"
+        export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$KEY_FILE")"
+        # Fail here, not after a lengthy Xcode archive. Never print the private key.
+        app-store-connect apps list --bundle-id-identifier com.speedeye.chat --json > "$RUNNER_TEMP/noow-app.json"
+        python3 - <<'PYAPP'
+        import json, os
+        from pathlib import Path
+        result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "noow-app.json").read_text())
+        def matches(value):
+            if isinstance(value, dict):
+                return any(matches(v) for v in value.values())
+            if isinstance(value, list):
+                return any(matches(v) for v in value)
+            return isinstance(value, str) and value == "com.speedeye.chat"
+        if not matches(result):
+            raise SystemExit("Apple API did not return com.speedeye.chat. Verify the key belongs to the correct team and has app access.")
+        print("Apple API OK - com.speedeye.chat is accessible.")
+        PYAPP
+    - name: Install packages
+      script: |
+        set -e
+        cd noow-chat
+        npm install
+    - name: Push notifications and badge plugins
+      script: |
+        set -e
+        cd noow-chat
+        # same main version as Capacitor itself, or the iPhone packages can not be matched
+        M=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+        echo "Capacitor $M"
+        npm install @capacitor/push-notifications@^$M || npm install @capacitor/push-notifications@^$M --legacy-peer-deps
+        ls node_modules/@capacitor/push-notifications && touch $RUNNER_TEMP/with-push
+      ignore_failure: true
+    - name: Contacts plugin (find friends on NooW Chat)
+      script: |
+        set -e
+        cd noow-chat
+        npm install @capacitor-community/contacts@latest || npm install @capacitor-community/contacts@latest --legacy-peer-deps
+        ls node_modules/@capacitor-community/contacts && touch $RUNNER_TEMP/with-contacts
+      ignore_failure: true
+    - name: Create the iOS project
+      script: |
+        set -e
+        cd noow-chat
+        npx cap add ios
+    - name: Icons and splash
+      script: |
+        set -e
+        cd noow-chat
+        npx capacitor-assets generate --ios --iconBackgroundColor '#0f121a' --splashBackgroundColor '#0f121a' || echo "icons skipped"
+    - name: Sync
+      script: |
+        set -e
+        cd noow-chat
+        npx cap sync ios || (npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios)
+    - name: Check the iPhone packages
+      script: |
+        set -e
+        cd noow-chat
+        check() { ( cd ios/App; if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+          xcodebuild $SRC -scheme App -resolvePackageDependencies 2>&1 | tee $RUNNER_TEMP/packages.log ) }
+        check || check || {
+          echo "## ⚠️ Packages did not match – trying without contacts" >> $GITHUB_STEP_SUMMARY
+          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+          npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
+          check
+        } || {
+          echo "## ⚠️ Still not matching – building without push" >> $GITHUB_STEP_SUMMARY
+          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+          npm uninstall @capacitor/push-notifications; rm -f $RUNNER_TEMP/with-push; npx cap sync ios
+          check
+        }
+    - name: Permissions text (Info.plist)
+      script: |
+        set -e
+        cd noow-chat
+        P=ios/App/App/Info.plist
+        B=/usr/libexec/PlistBuddy
+        $B -c "Delete :CFBundleDisplayName" $P || true
+        $B -c "Add :CFBundleDisplayName string NooW" $P
+        $B -c "Add :NSCameraUsageDescription string NooW Chat uses the camera for video calls." $P
+        $B -c "Add :NSMicrophoneUsageDescription string NooW Chat uses the microphone for voice and video calls." $P
+        $B -c "Add :NSPhotoLibraryUsageDescription string NooW Chat uses your photos and videos to send them in chats and for your profile picture." $P
+        $B -c "Add :NSContactsUsageDescription string NooW Chat checks which of your contacts use NooW Chat. Only encrypted fingerprints of the numbers are sent, never names." $P
+        $B -c "Add :UIBackgroundModes array" $P || true
+        $B -c "Add :UIBackgroundModes:0 string audio" $P
+        $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+        $B -c "Add :CFBundleURLTypes array" $P || true
+        $B -c "Add :CFBundleURLTypes:0 dict" $P
+        $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" $P
+        $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string noowchat" $P
+        plutil -lint $P
+    - name: Push setup (AppDelegate + entitlements)
+      script: |
+        set -e
+        cd noow-chat
+        if [ -f $RUNNER_TEMP/with-push ]; then
+          python3 - <<'PY'
+        from pathlib import Path
+        p = Path('ios/App/App/AppDelegate.swift'); s = p.read_text()
+        if 'capacitorDidRegisterForRemoteNotifications' not in s:
+            add = '''
+            func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+                NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+            }
+            func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+            }
+        '''
+            i = s.rstrip().rfind('}')
+            s = s[:i] + add + s[i:]
+            p.write_text(s)
+        print(s[-900:])
+        PY
+          cat > ios/App/App/App.entitlements <<'XML'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>aps-environment</key><string>production</string></dict></plist>
+        XML
+          plutil -lint ios/App/App/App.entitlements
+        fi
+    - name: Build and upload to App Store Connect (TestFlight)
+      script: |
+        set -e
+        cd noow-chat
+        set -o pipefail
+        cat > $RUNNER_TEMP/export.plist <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>upload</string>
+          <key>teamID</key><string>$TEAM_ID</string>
+          <key>signingStyle</key><string>automatic</string>
+          <key>manageAppVersionAndBuildNumber</key><false/>
+        </dict></plist>
+        EOF
+        archive() {
+          ( cd ios/App
+            if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+            rm -rf $RUNNER_TEMP/App.xcarchive
+            if [ -f App/App.entitlements ] && [ -z "$NO_ENT" ]; then
+              SIGN="CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS=App/App.entitlements"
+            else
+              SIGN="CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="
+            fi
+            xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath $RUNNER_TEMP/App.xcarchive archive \
+              DEVELOPMENT_TEAM=$TEAM_ID \
+              MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((100 + ${BUILD_NUMBER:-1})) \
+              TARGETED_DEVICE_FAMILY=1 $SIGN 2>&1 | tee $RUNNER_TEMP/build.log )
+        }
+        if [ -f ios/App/App/App.entitlements ] && ! archive; then
+          echo "## ⚠️ Push permission could not be added – building without it" >> $GITHUB_STEP_SUMMARY
+          export NO_ENT=1
+        fi
+        if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
+          echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
+          codesign -d --entitlements - $RUNNER_TEMP/App.xcarchive/Products/Applications/App.app 2>&1 | tail -5 >> $GITHUB_STEP_SUMMARY || true
+        elif ! archive; then
+          if [ -f $RUNNER_TEMP/with-contacts ]; then
+            echo "## ⚠️ Contacts part failed – building without it" >> $GITHUB_STEP_SUMMARY
+            npm uninstall @capacitor-community/contacts || true
+            npx cap sync ios
+            archive || exit 1
+          else
+            exit 1
+          fi
+        fi
+        # Apple signs the app in the cloud during the upload.
+        upload() {
+          rm -rf $RUNNER_TEMP/out
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
+        }
+        if ! upload; then
+          if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
+            echo "## ⚠️ Upload with push failed – uploading without push" >> $GITHUB_STEP_SUMMARY
+            grep -hE "error:|rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+            export NO_ENT=1
+            archive && upload || exit 1
+          else
+            exit 1
+          fi
+        fi
+        echo "## ✅ NooW Chat uploaded. It shows in App Store Connect > NooW Chat > TestFlight in 10-30 minutes." >> $GITHUB_STEP_SUMMARY
+    - name: Summary
+      script: |
+        cat "$GITHUB_STEP_SUMMARY" || true
+    artifacts:
+    - /tmp/noow/build.log
+    - /tmp/noow/upload.log
+    - /tmp/noow/packages.log
+    - /tmp/noow/summary.md
