@@ -45,4 +45,38 @@ data["com.apple.developer.carplay-maps"] = True
 entitlements.parent.mkdir(parents=True, exist_ok=True)
 entitlements.write_bytes(plistlib.dumps(data))
 info.write_bytes(plistlib.dumps(plist))
+
+# v277: Capacitor 8.5+ AppDelegate.configurationForConnecting returns the phone
+# SceneDelegate for EVERY role. A CarPlay session then gets a UIWindowSceneDelegate
+# instead of a CPTemplateApplicationSceneDelegate and iOS terminates the app on
+# connect. Route the CarPlay role to NoowCarPlaySceneDelegate before that return.
+import re
+delegate_path = root / "AppDelegate.swift"
+src = delegate_path.read_text()
+MARK = "NooW v277 CarPlay scene routing"
+if MARK not in src:
+    hook = re.compile(r"func\s+application\s*\(\s*_\s+\w+\s*:\s*UIApplication\s*,\s*configurationForConnecting\s+(\w+)\s*:\s*UISceneSession\s*,\s*options(?:\s+\w+)?\s*:\s*UIScene\.ConnectionOptions\s*\)\s*->\s*UISceneConfiguration\s*\{")
+    found = list(hook.finditer(src))
+    if len(found) > 1:
+        raise SystemExit("Several configurationForConnecting hooks; merge CarPlay routing manually.")
+    if found:
+        m = found[0]; session = m.group(1)
+        inject = (
+            "\n        // " + MARK + ": the car screen must get the CarPlay delegate, never the phone SceneDelegate.\n"
+            "        if " + session + ".role == UISceneSession.Role.carTemplateApplication {\n"
+            "            let car = UISceneConfiguration(name: \"NooW CarPlay\", sessionRole: " + session + ".role)\n"
+            "            car.sceneClass = CPTemplateApplicationScene.self\n"
+            "            car.delegateClass = NoowCarPlaySceneDelegate.self\n"
+            "            return car\n"
+            "        }"
+        )
+        src = src[:m.end()] + inject + src[m.end():]
+        if not re.search(r"(?m)^import\s+CarPlay\b", src):
+            src = re.sub(r"(?m)^import\s+UIKit\s*$", "import UIKit\nimport CarPlay", src, count=1)
+            if "import CarPlay" not in src:
+                src = "import CarPlay\n" + src
+        delegate_path.write_text(src)
+        print("CarPlay role routed to NoowCarPlaySceneDelegate in AppDelegate.configurationForConnecting")
+    else:
+        print("No configurationForConnecting hook: Info.plist CarPlay scene is used directly")
 print("CarPlay scene and navigation entitlement configured; a matching Apple profile is still required.")
