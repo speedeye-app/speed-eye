@@ -197,10 +197,21 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         return id
     }
     // v264: the speed limit for the CarPlay screen: the phone page's value while it is open, else the native road copy.
+    // v265: short spoken confirmation after a report from the car screen (click, then the sentence in Voice mode)
+    func carPlayConfirm(_ text: String) {
+        guard soundMode != "off" else { return }
+        if soundMode == "vibrate" { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate); return }
+        startAlert(fixed: false, count: 1, text: soundMode == "voice" ? text : "", asset: "report-click", completion: { _ in })
+    }
+    // v265: keep the last limit while the car stands still (a parked car has no direction, so no road match)
+    private var carLimitHold: (limit: Int, at: Date, loc: CLLocation)? = nil
     func carPlayLimit(at loc: CLLocation) -> Int? {
         if Date().timeIntervalSince(webLimitAt) < 5 { return webLimit > 0 ? webLimit : nil }
         ensureNativeRoads(loc)
-        return Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
+        let found = Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
+        if let f = found { carLimitHold = (limit: f, at: Date(), loc: loc); return f }
+        if let h = carLimitHold, loc.speed < 2, Date().timeIntervalSince(h.at) < 600, loc.distance(from: h.loc) < 80 { return h.limit }
+        return nil
     }
     func ensureNativeRoads(_ loc: CLLocation) {
         let lat = loc.coordinate.latitude, lon = loc.coordinate.longitude
@@ -381,7 +392,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                     let raw = row.count > 4 ? (row[4] as? NSNumber)?.doubleValue ?? 0 : 0
                     let limit = raw.isFinite && raw>=0 && raw<=200 ? Int(raw) : 0
                     let id = "fixed:\(lat):\(lon)"
-                    let p = NoowPoint(id:id,lat:lat,lon:lon,fixed:true,limit:limit,say:"Speed camera ahead",title:"Speed camera",expires:nil,heading:nil,local:false,kind:"fixed")
+                    let p = NoowPoint(id:id,lat:lat,lon:lon,fixed:true,limit:limit,say:"Camera ahead",title:"Camera",expires:nil,heading:nil,local:false,kind:"fixed")
                     cells[NoowAudioPlugin.cameraCell(lat,lon),default:[]].append(p)
                 }
             }
@@ -863,7 +874,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 let rawLimit = num(o["limit"]) ?? 0
                 let limit = rawLimit.isFinite && rawLimit >= 0 && rawLimit <= 200 ? Int(rawLimit) : 0
                 pts.append(NoowPoint(id: id, lat: lat, lon: lon, fixed: fixed,
-                    limit: limit, say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Speed camera",
+                    limit: limit, say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Camera",
                     expires: expires, heading: num(o["heading"]), local: (o["local"] as? Bool) ?? false, kind: (o["kind"] as? String) ?? (fixed ? "fixed" : "hazard")))
             }
         }
@@ -1032,7 +1043,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                         let la = self.num(row["lat"]), let lo = self.num(row["lon"]), abs(la) <= 90, abs(lo) <= 180,
                         let expires = self.num(row["expires"]), expires > now else { continue }
                     let k = row["kind"] as? String ?? "radar"
-                    let titles = ["radar":"Reported speed camera", "suspect":"Possible hazard", "police":"Possible police check", "crash":"Crash", "closure":"Road closed", "hazard":"Road hazard"]
+                    let titles = ["radar":"Police", "suspect":"Possible hazard", "police":"Possible police check", "crash":"Crash", "closure":"Road closed", "hazard":"Road hazard"]
                     guard let title = titles[k] else { continue }
                     fresh.append(NoowPoint(id: id, lat: la, lon: lo, fixed: false, limit: 0, say: "Caution, " + title.lowercased() + " ahead",
                         title: title, expires: expires, heading: self.num(row["heading"]), local: false, kind: k))
@@ -1342,7 +1353,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let m = Int(d.rounded())
             let dist = m >= 1000 ? String(format: "%.1f km", d / 1000) : "\(m) m"
             let limitText = p.fixed && p.limit > 0 ? ", limit \(p.limit)" : ""
-            say((p.say.isEmpty ? (p.fixed ? "Speed camera ahead" : "Caution, police reported ahead") : p.say) + limitText,
+            say((p.say.isEmpty ? (p.fixed ? "Camera ahead" : "Caution, police ahead") : p.say) + limitText,
                 fixed: p.fixed, count: bounded ? 1 : (d <= 300 ? 3 : 1), title: "NooW · " + p.title, body: dist + " away" + (p.fixed && p.limit > 0 ? " · limit \(p.limit)" : ""), key: p.id, capped: bounded, completed: { [weak self] ok in
                     if ok, let self=self { self.alerted[p.id] = max(self.alerted[p.id] ?? 0,stage) }
                 })

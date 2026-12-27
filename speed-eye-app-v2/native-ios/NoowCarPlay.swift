@@ -5,7 +5,7 @@ import MapKit
 import CoreLocation
 
 class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPMapTemplateDelegate,
-                               CPSearchTemplateDelegate, MKMapViewDelegate {
+                               CPSearchTemplateDelegate, MKMapViewDelegate, CLLocationManagerDelegate {
     private var controller: CPInterfaceController?
     private var template: CPMapTemplate?
     private var map: MKMapView?
@@ -14,7 +14,11 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     private var searchID = UUID()
     private var routeID = UUID()
     private var destination: MKMapItem?
-    private var route: MKRoute?
+    private struct NavStep { let text: String; let polyline: MKPolyline }
+    private struct NavRoute { let distance: Double; let time: Double; let polyline: MKPolyline; let name: String; let steps: [NavStep] }
+    private var route: NavRoute?
+    // v265: own GPS feed (MKMapView only reports when the position changes, so a parked car looked like "GPS unavailable")
+    private var gps: CLLocationManager?
     private var trip: CPTrip?
     private var navigation: CPNavigationSession?
     private var lastFix: CLLocation?
@@ -141,6 +145,14 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         map.setUserTrackingMode(.none, animated: false)
         following = true
         NoowAudioPlugin.shared.setCarPlayConnected(true)
+        let lm = CLLocationManager()
+        lm.delegate = self
+        lm.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        lm.distanceFilter = kCLDistanceFilterNone
+        lm.activityType = .automotiveNavigation
+        lm.startUpdatingLocation()
+        gps = lm
+        if let cached = lm.location { onFix(cached) }
         gpsWatchdog?.invalidate()
         gpsWatchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, let nav = self.navigation else { return }
@@ -154,6 +166,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnect interfaceController: CPInterfaceController, from window: CPWindow) {
         gpsWatchdog?.invalidate(); gpsWatchdog = nil
+        gps?.stopUpdatingLocation(); gps?.delegate = nil; gps = nil
         searchID = UUID(); routeID = UUID()
         search?.cancel(); directions?.cancel()
         clearRoute(cancel: true)
@@ -183,6 +196,20 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
             }
         }
         return picture.withRenderingMode(.alwaysOriginal)
+    }
+
+    private func currentFix(maxAge: TimeInterval) -> CLLocation? {
+        var cands: [CLLocation] = []
+        if let f = lastFix { cands.append(f) }
+        if let f = map?.userLocation.location { cands.append(f) }
+        if let f = gps?.location { cands.append(f) }
+        let ok = cands.filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 100 && abs($0.timestamp.timeIntervalSinceNow) <= maxAge }
+        return ok.max(by: { $0.timestamp < $1.timestamp })
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let fix = locations.last else { return }
+        onFix(fix)
     }
 
     private func applyCamera(_ fix: CLLocation, animated: Bool) {
@@ -220,15 +247,16 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
             guard let self = self else { return }
             self.controller?.dismissTemplate(animated: true) { [weak self] _, _ in
                 guard let self = self else { return }
-                guard let fix = self.lastFix, abs(fix.timestamp.timeIntervalSinceNow) < 20, fix.horizontalAccuracy <= 50 else {
+                guard let fix = self.currentFix(maxAge: 60) else {
                     self.alert("GPS unavailable", "Wait for a reliable location and try again."); return
                 }
                 NoowAudioPlugin.shared.carPlayReport(kind: kind, at: fix) { [weak self] ok, message in
+                    if ok { NoowAudioPlugin.shared.carPlayConfirm(kind == "crash" ? "Crash reported. Thank you." : "Police reported. Thank you.") }
                     self?.alert(ok ? "Reported" : "Not sent", message)
                 }
             }
         }
-        let police = CPAlertAction(title: "Police / radar", style: .default) { _ in send("radar") }
+        let police = CPAlertAction(title: "Police", style: .default) { _ in send("radar") }
         let crash = CPAlertAction(title: "Crash", style: .destructive) { _ in send("crash") }
         let cancel = CPAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
             self?.controller?.dismissTemplate(animated: true) { _, _ in }
@@ -315,8 +343,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     }
 
     private func routeTo(_ place: MKMapItem, from shown: CPTemplate) {
-        guard let fix = lastFix,
-              abs(fix.timestamp.timeIntervalSinceNow) < 15, fix.horizontalAccuracy <= 50 else {
+        guard let fix = currentFix(maxAge: 120) else {
             alert("GPS unavailable", "Wait for a reliable location and try again."); return
         }
         directions?.cancel()
@@ -328,35 +355,131 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         let calculation = MKDirections(request: request); directions = calculation
         calculation.calculate { [weak self] response, _ in
             DispatchQueue.main.async {
-                guard let self, self.routeID == id, self.controller?.topTemplate === shown else { return }
-                guard let route = response?.routes.first, route.distance > 0,
-                      route.polyline.pointCount >= 2 else {
-                    self.alert("Route unavailable", "No driving route was returned. Try another destination."); return
+                guard let self = self, self.routeID == id else { return }
+                if let r = response?.routes.first, r.distance > 0, r.polyline.pointCount >= 2 {
+                    let steps = r.steps.map { NavStep(text: $0.instructions, polyline: $0.polyline) }
+                    self.showRoute(NavRoute(distance: r.distance, time: r.expectedTravelTime, polyline: r.polyline,
+                                            name: r.name, steps: steps), origin: origin, place: place, shown: shown, id: id)
+                    return
                 }
-                self.clearRoute(cancel: true)
-                self.destination = place; self.route = route
-                let km = String(format: "%.1f km", route.distance/1000)
-                let mins = "\(Int((route.expectedTravelTime/60).rounded(.up))) min"
-                let choice = CPRouteChoice(summaryVariants: [route.name.isEmpty ? km : route.name],
-                                           additionalInformationVariants: [km], selectionSummaryVariants: [mins])
-                let trip = CPTrip(origin: origin, destination: place, routeChoices: [choice])
-                self.trip = trip
-                self.map?.addOverlay(route.polyline)
-                self.following = false
-                self.map?.setVisibleMapRect(route.polyline.boundingMapRect,
-                    edgePadding: UIEdgeInsets(top: 45,left: 55,bottom: 45,right: 55), animated: true)
-                self.controller?.popToRootTemplate(animated: true) { [weak self] ok, _ in
-                    guard let self, ok, self.trip === trip else { return }
-                    self.template?.showTripPreviews([trip], textConfiguration: nil)
-                    self.template?.updateEstimates(self.estimates(route.distance, route.expectedTravelTime), for: trip)
+                // Apple Maps gives no driving route here: use the same OpenStreetMap router as the phone app.
+                self.osrmRoute(from: fix.coordinate, to: place.placemark.coordinate) { [weak self] nav in
+                    guard let self = self, self.routeID == id else { return }
+                    guard let nav = nav else {
+                        self.alert("Route unavailable", "No driving route was returned. Try another destination."); return
+                    }
+                    self.showRoute(nav, origin: origin, place: place, shown: shown, id: id)
                 }
             }
         }
     }
 
+    private func showRoute(_ nav: NavRoute, origin: MKMapItem, place: MKMapItem, shown: CPTemplate, id: UUID) {
+        guard routeID == id, controller != nil else { return }
+        clearRoute(cancel: true)
+        destination = place; route = nav
+        let km = String(format: "%.1f km", nav.distance / 1000)
+        let mins = "\(Int((nav.time / 60).rounded(.up))) min"
+        let choice = CPRouteChoice(summaryVariants: [nav.name.isEmpty ? km : nav.name],
+                                   additionalInformationVariants: [km], selectionSummaryVariants: [mins])
+        let newTrip = CPTrip(origin: origin, destination: place, routeChoices: [choice])
+        trip = newTrip
+        map?.addOverlay(nav.polyline)
+        following = false
+        map?.setVisibleMapRect(nav.polyline.boundingMapRect,
+            edgePadding: UIEdgeInsets(top: 45, left: 55, bottom: 45, right: 55), animated: true)
+        let present: () -> Void = { [weak self] in
+            guard let self = self, self.trip === newTrip else { return }
+            self.template?.showTripPreviews([newTrip], textConfiguration: nil)
+            self.template?.updateEstimates(self.estimates(nav.distance, nav.time), for: newTrip)
+        }
+        if controller?.topTemplate === template { present() }
+        else { controller?.popToRootTemplate(animated: true) { ok, _ in if ok { present() } } }
+    }
+
+    private func osrmRoute(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D, done: @escaping (NavRoute?) -> Void) {
+        let coords = String(format: "%.6f,%.6f;%.6f,%.6f", a.longitude, a.latitude, b.longitude, b.latitude)
+        let hosts = ["https://routing.openstreetmap.de/routed-car/route/v1/driving/",
+                     "https://router.project-osrm.org/route/v1/driving/"]
+        func attempt(_ i: Int) {
+            guard i < hosts.count, let url = URL(string: hosts[i] + coords + "?overview=full&geometries=geojson&steps=true") else {
+                DispatchQueue.main.async { done(nil) }; return
+            }
+            let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            URLSession.shared.dataTask(with: req) { data, response, _ in
+                var result: NavRoute? = nil
+                if let res = response as? HTTPURLResponse, res.statusCode == 200, let data = data,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let routes = obj["routes"] as? [[String: Any]], let r = routes.first {
+                    result = NoowCarPlaySceneDelegate.parseOSRM(r)
+                }
+                if result == nil { attempt(i + 1); return }
+                DispatchQueue.main.async { done(result) }
+            }.resume()
+        }
+        attempt(0)
+    }
+
+    private static func line(_ geometry: Any?) -> MKPolyline? {
+        guard let g = geometry as? [String: Any], let pts = g["coordinates"] as? [[Any]] else { return nil }
+        var cs: [CLLocationCoordinate2D] = []
+        for p in pts where p.count >= 2 {
+            if let lo = (p[0] as? NSNumber)?.doubleValue, let la = (p[1] as? NSNumber)?.doubleValue {
+                cs.append(CLLocationCoordinate2D(latitude: la, longitude: lo))
+            }
+        }
+        guard cs.count >= 2 else { return nil }
+        return MKPolyline(coordinates: cs, count: cs.count)
+    }
+
+    private static func parseOSRM(_ r: [String: Any]) -> NavRoute? {
+        guard let dist = (r["distance"] as? NSNumber)?.doubleValue, dist > 0,
+              let time = (r["duration"] as? NSNumber)?.doubleValue,
+              let whole = line(r["geometry"]) else { return nil }
+        var steps: [NavStep] = []
+        var name = ""
+        for leg in (r["legs"] as? [[String: Any]]) ?? [] {
+            for s in (leg["steps"] as? [[String: Any]]) ?? [] {
+                guard let pl = line(s["geometry"]) else { continue }
+                let road = (s["name"] as? String) ?? ""
+                if name.isEmpty, !road.isEmpty { name = road }
+                let m = (s["maneuver"] as? [String: Any]) ?? [:]
+                steps.append(NavStep(text: instruction(type: m["type"] as? String ?? "", modifier: m["modifier"] as? String ?? "", road: road), polyline: pl))
+            }
+        }
+        return NavRoute(distance: dist, time: time, polyline: whole, name: name, steps: steps)
+    }
+
+    private static func instruction(type: String, modifier: String, road: String) -> String {
+        let onto = road.isEmpty ? "" : " onto " + road
+        let dir: String
+        switch modifier {
+        case "left": dir = "Turn left"
+        case "right": dir = "Turn right"
+        case "slight left": dir = "Keep left"
+        case "slight right": dir = "Keep right"
+        case "sharp left": dir = "Turn sharp left"
+        case "sharp right": dir = "Turn sharp right"
+        case "uturn": dir = "Make a U-turn"
+        default: dir = "Continue"
+        }
+        switch type {
+        case "depart": return road.isEmpty ? "Start" : "Head on " + road
+        case "arrive": return "Arrive at your destination"
+        case "roundabout", "rotary", "roundabout turn": return "At the roundabout, take the exit" + onto
+        case "merge": return "Merge" + onto
+        case "on ramp": return "Take the ramp" + onto
+        case "off ramp": return "Take the exit" + onto
+        case "fork": return (modifier.contains("left") ? "Keep left" : "Keep right") + onto
+        case "new name", "continue": return "Continue" + onto
+        default: return dir + onto
+        }
+    }
+
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
-        guard self.trip === trip, let route, let fix = lastFix,
-              abs(fix.timestamp.timeIntervalSinceNow) < 15 else { return }
+        guard self.trip === trip, let route, let fix = currentFix(maxAge: 60) else {
+            alert("GPS unavailable", "Wait for a reliable location and try again."); return
+        }
         buildProgressGeometry(route)
         guard routeLength > 0, let start = projection(fix, constrained: false), start.cross <= 60 else {
             clearRoute(cancel: true); alert("Route changed", "Search for a new route from your current location."); return
@@ -388,10 +511,10 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         if let fix = lastFix { applyCamera(fix, animated: true) }
     }
 
-    private func buildProgressGeometry(_ route: MKRoute) {
+    private func buildProgressGeometry(_ route: NavRoute) {
         segments.removeAll(); instructions.removeAll(); routeLength = 0
         for step in route.steps {
-            let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { instructions.append((routeLength, text)) }
             let p = step.polyline.points()
             guard step.polyline.pointCount > 1 else { continue }
@@ -444,7 +567,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
                                          longitude:destination.placemark.coordinate.longitude)) < 45 {
             clearRoute(cancel: false); return
         }
-        let secPerMeter = route.expectedTravelTime/max(1,routeLength)
+        let secPerMeter = route.time/max(1,routeLength)
         template?.updateEstimates(estimates(remaining,remaining*secPerMeter),for:trip)
         if let index = instructions.firstIndex(where: { $0.distance > lastProgress-5 }) {
             if index != maneuverIndex || maneuver == nil {
@@ -460,8 +583,12 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     }
 
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
-        guard let fix = userLocation.location, fix.horizontalAccuracy >= 0,
-              fix.horizontalAccuracy <= 50, abs(fix.timestamp.timeIntervalSinceNow) < 15 else { return }
+        if let fix = userLocation.location { onFix(fix) }
+    }
+
+    private func onFix(_ fix: CLLocation) {
+        guard let mapView = map, fix.horizontalAccuracy >= 0,
+              fix.horizontalAccuracy <= 65, abs(fix.timestamp.timeIntervalSinceNow) < 15 else { return }
         if let lastFix, lastFix.timestamp >= fix.timestamp { return }
         lastFix = fix
         applyCamera(fix, animated: true)
