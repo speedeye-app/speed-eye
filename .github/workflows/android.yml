@@ -1,4 +1,4 @@
-name: Ndërto Android APK
+name: Ndërto Android APK dhe AAB
 
 on:
   push:
@@ -97,3 +97,30 @@ jobs:
         run: |
           gh release delete android -y --cleanup-tag || true
           gh release create android speed-eye.apk --title "NooW Android" --notes "Shkarko speed-eye.apk dhe instaloje në telefon."
+
+      - name: Build Google Play AAB
+        run: |
+          cd android
+          ./gradlew bundleRelease --no-daemon
+
+      - name: Sign Google Play AAB
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keyfile="$(mktemp --suffix=.p12)"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$keyfile"
+          key_alias="$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -storetype PKCS12 -keystore "$keyfile" -storepass:env ANDROID_KEYSTORE_PASSWORD | sed -n 's/^Alias name: //p')"
+          test -n "$key_alias"
+          jarsigner -keystore "$keyfile" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD -signedjar NooW-release.aab android/app/build/outputs/bundle/release/app-release.aab "$key_alias"
+          jarsigner -verify NooW-release.aab
+          test -s NooW-release.aab
+
+      - name: Upload Google Play AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: NooW-Google-Play-AAB
+          path: NooW-release.aab
+          if-no-files-found: error
