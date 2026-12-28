@@ -684,10 +684,9 @@ workflows:
           npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
           check
         } || {
-          echo "## ⚠️ Still not matching – building without push" >> $GITHUB_STEP_SUMMARY
+          echo "## ❌ Stopped: the packages do not match" >> $GITHUB_STEP_SUMMARY
           grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
-          npm uninstall @capacitor/push-notifications; rm -f $RUNNER_TEMP/with-push; npx cap sync ios
-          check
+          exit 1
         }
     - name: Permissions text (Info.plist)
       script: |
@@ -754,60 +753,75 @@ workflows:
           <key>manageAppVersionAndBuildNumber</key><false/>
         </dict></plist>
         EOF
+        # Calls and messages can not reach a closed app without push: stop here instead of building without it.
+        if [ ! -f $RUNNER_TEMP/with-push ] || [ ! -f ios/App/App/App.entitlements ]; then
+          echo "## ❌ Stopped: the push notifications part is missing" >> $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+        # 1. Build without a signature (Xcode refuses an ad-hoc signature together with push).
         archive() {
           ( cd ios/App
             if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
             rm -rf $RUNNER_TEMP/App.xcarchive
-            if [ -f App/App.entitlements ] && [ -z "$NO_ENT" ]; then
-              SIGN="CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS=App/App.entitlements"
-            else
-              SIGN="CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="
-            fi
             xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
               -archivePath $RUNNER_TEMP/App.xcarchive archive \
               DEVELOPMENT_TEAM=$TEAM_ID \
               MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((100 + ${BUILD_NUMBER:-1})) \
-              TARGETED_DEVICE_FAMILY=1 $SIGN 2>&1 | tee $RUNNER_TEMP/build.log )
+              TARGETED_DEVICE_FAMILY=1 \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 | tee $RUNNER_TEMP/build.log )
         }
-        if [ -f ios/App/App/App.entitlements ] && ! archive; then
-          echo "## ⚠️ Push permission could not be added – building without it" >> $GITHUB_STEP_SUMMARY
-          export NO_ENT=1
-        fi
-        if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
-          echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
-          codesign -d --entitlements - $RUNNER_TEMP/App.xcarchive/Products/Applications/App.app 2>&1 | tail -5 >> $GITHUB_STEP_SUMMARY || true
-        elif archive; then
+        if archive; then
           echo "Built."
-        elif [ -f $RUNNER_TEMP/with-keychain ] && (npm uninstall @aparajita/capacitor-secure-storage || true) && npx cap sync ios && export NO_ENT= && archive; then
+        elif [ -f $RUNNER_TEMP/with-keychain ] && (npm uninstall @aparajita/capacitor-secure-storage || true) && npx cap sync ios && archive; then
           echo "## ⚠️ Built without the Keychain part" >> $GITHUB_STEP_SUMMARY
+        elif [ -f $RUNNER_TEMP/with-contacts ] && (npm uninstall @capacitor-community/contacts || true) && npx cap sync ios && archive; then
+          echo "## ⚠️ Built without the Contacts part" >> $GITHUB_STEP_SUMMARY
         else
-          if [ -f $RUNNER_TEMP/with-contacts ]; then
-            echo "## ⚠️ Contacts part failed – building without it" >> $GITHUB_STEP_SUMMARY
-            npm uninstall @capacitor-community/contacts || true
-            npx cap sync ios
-            archive || exit 1
-          else
-            exit 1
-          fi
+          echo "## ❌ The build failed" >> $GITHUB_STEP_SUMMARY
+          grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
         fi
-        # Apple signs the app in the cloud during the upload.
-        upload() {
-          rm -rf $RUNNER_TEMP/out
-          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
-            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
-            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log
-        }
-        if ! upload; then
-          if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
-            echo "## ⚠️ Upload with push failed – uploading without push" >> $GITHUB_STEP_SUMMARY
-            grep -hE "error:|rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
-            export NO_ENT=1
-            archive && upload || exit 1
-          else
-            exit 1
-          fi
+        # 2. Put the push permission into the finished app. Apple keeps the permissions found here when it signs.
+        APP=$(find $RUNNER_TEMP/App.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)
+        [ -d "$APP" ] || { echo "## ❌ No app found after the build" >> $GITHUB_STEP_SUMMARY; exit 1; }
+        cat > $RUNNER_TEMP/sign.plist <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>application-identifier</key><string>$TEAM_ID.com.speedeye.chat</string>
+          <key>com.apple.developer.team-identifier</key><string>$TEAM_ID</string>
+          <key>aps-environment</key><string>production</string>
+        </dict></plist>
+        EOF
+        plutil -lint $RUNNER_TEMP/sign.plist
+        if [ -d "$APP/Frameworks" ]; then
+          find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0 | while IFS= read -r -d '' F; do codesign --force --sign - "$F"; done
+        fi
+        codesign --force --sign - --entitlements $RUNNER_TEMP/sign.plist --generate-entitlement-der "$APP"
+        codesign -d --entitlements - --xml "$APP" > $RUNNER_TEMP/ent1.txt 2>/dev/null
+        grep -q aps-environment $RUNNER_TEMP/ent1.txt || { echo "## ❌ Push could not be put into the app" >> $GITHUB_STEP_SUMMARY; exit 1; }
+        # 3. Let Apple sign a copy first and look inside: is push really there?
+        AUTH="-allowProvisioningUpdates -authenticationKeyPath $HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+        sed 's#<string>upload</string>#<string>export</string>#' $RUNNER_TEMP/export.plist > $RUNNER_TEMP/export-check.plist
+        rm -rf $RUNNER_TEMP/check $RUNNER_TEMP/out $RUNNER_TEMP/ipa
+        if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export-check.plist -exportPath $RUNNER_TEMP/check $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
+          echo "## ❌ Apple did not sign the app" >> $GITHUB_STEP_SUMMARY
+          grep -hE "rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
+        fi
+        mkdir -p $RUNNER_TEMP/ipa
+        unzip -q "$(find $RUNNER_TEMP/check -name '*.ipa' -print -quit)" -d $RUNNER_TEMP/ipa
+        codesign -d --entitlements - --xml "$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)" > $RUNNER_TEMP/ent2.txt 2>/dev/null
+        if ! grep -q aps-environment $RUNNER_TEMP/ent2.txt; then
+          echo "## ❌ Stopped: Apple signed the app without push. Nothing was uploaded." >> $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+        echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
+        # 4. Upload.
+        if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
+          echo "## ❌ The upload failed" >> $GITHUB_STEP_SUMMARY
+          grep -hE "rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
         fi
         echo "## ✅ NooW Chat uploaded. It shows in App Store Connect > NooW Chat > TestFlight in 10-30 minutes." >> $GITHUB_STEP_SUMMARY
     - name: Summary
