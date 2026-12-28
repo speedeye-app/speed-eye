@@ -74,11 +74,11 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         let sign = UILabel()
         sign.translatesAutoresizingMaskIntoConstraints = false
         sign.textAlignment = .center
-        sign.font = UIFont.systemFont(ofSize: 22, weight: .heavy)
+        sign.font = UIFont.systemFont(ofSize: 15, weight: .heavy)
         sign.textColor = .black
         sign.backgroundColor = .white
-        sign.layer.cornerRadius = 29
-        sign.layer.borderWidth = 6
+        sign.layer.cornerRadius = 20
+        sign.layer.borderWidth = 4
         sign.layer.borderColor = UIColor.systemRed.cgColor
         sign.clipsToBounds = true
         sign.adjustsFontSizeToFitWidth = true
@@ -86,11 +86,11 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         let speed = UILabel()
         speed.translatesAutoresizingMaskIntoConstraints = false
         speed.textAlignment = .center
-        speed.font = UIFont.monospacedDigitSystemFont(ofSize: 22, weight: .heavy)
+        speed.font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .heavy)
         speed.textColor = .white
         speed.backgroundColor = UIColor(white: 0.07, alpha: 0.92)
-        speed.layer.cornerRadius = 29
-        speed.layer.borderWidth = 3
+        speed.layer.cornerRadius = 20
+        speed.layer.borderWidth = 2
         speed.layer.borderColor = UIColor.white.cgColor
         speed.clipsToBounds = true
         speed.adjustsFontSizeToFitWidth = true
@@ -98,11 +98,11 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         map.addSubview(sign)
         map.addSubview(speed)
         NSLayoutConstraint.activate([
-            sign.widthAnchor.constraint(equalToConstant: 58), sign.heightAnchor.constraint(equalToConstant: 58),
-            speed.widthAnchor.constraint(equalToConstant: 58), speed.heightAnchor.constraint(equalToConstant: 58),
-            sign.leadingAnchor.constraint(equalTo: map.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            sign.bottomAnchor.constraint(equalTo: map.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            speed.leadingAnchor.constraint(equalTo: sign.trailingAnchor, constant: 10),
+            sign.widthAnchor.constraint(equalToConstant: 40), sign.heightAnchor.constraint(equalToConstant: 40),
+            speed.widthAnchor.constraint(equalToConstant: 40), speed.heightAnchor.constraint(equalToConstant: 40),
+            sign.leadingAnchor.constraint(equalTo: map.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            sign.bottomAnchor.constraint(equalTo: map.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            speed.leadingAnchor.constraint(equalTo: sign.trailingAnchor, constant: 6),
             speed.bottomAnchor.constraint(equalTo: sign.bottomAnchor)
         ])
         limitLabel = sign
@@ -243,26 +243,42 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
 
     private func openReport() {
         guard let controller = controller, controller.presentedTemplate == nil else { return }
-        let send: (String) -> Void = { [weak self] kind in
-            guard let self = self else { return }
-            self.controller?.dismissTemplate(animated: true) { [weak self] _, _ in
-                guard let self = self else { return }
-                guard let fix = self.currentFix(maxAge: 60) else {
-                    self.alert("GPS unavailable", "Wait for a reliable location and try again."); return
+        let ask: (String) -> Void = { [weak self] kind in
+            // v269: the driver says which side of the road it is on, so reports do not mix the two directions
+            self?.controller?.dismissTemplate(animated: true) { [weak self] _, _ in
+                guard let self = self, let controller = self.controller else { return }
+                let mine = CPAlertAction(title: "My direction", style: .default) { [weak self] _ in self?.sendReport(kind, bothWays: false) }
+                let both = CPAlertAction(title: "Both directions", style: .default) { [weak self] _ in self?.sendReport(kind, bothWays: true) }
+                let cancel = CPAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+                    self?.controller?.dismissTemplate(animated: true) { _, _ in }
                 }
-                NoowAudioPlugin.shared.carPlayReport(kind: kind, at: fix) { [weak self] ok, message in
-                    if ok { NoowAudioPlugin.shared.carPlayConfirm(kind == "crash" ? "Crash reported. Thank you." : "Police reported. Thank you.") }
-                    self?.alert(ok ? "Reported" : "Not sent", message)
-                }
+                controller.presentTemplate(CPAlertTemplate(titleVariants: ["Which direction?"], actions: [mine, both, cancel]),
+                                           animated: true) { _, _ in }
             }
         }
-        let police = CPAlertAction(title: "Police", style: .default) { _ in send("radar") }
-        let crash = CPAlertAction(title: "Crash", style: .destructive) { _ in send("crash") }
+        let police = CPAlertAction(title: "Police", style: .default) { _ in ask("radar") }
+        let crash = CPAlertAction(title: "Crash", style: .destructive) { _ in ask("crash") }
         let cancel = CPAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
             self?.controller?.dismissTemplate(animated: true) { _, _ in }
         }
         controller.presentTemplate(CPAlertTemplate(titleVariants: ["What is on the road?"], actions: [police, crash, cancel]),
                                    animated: true) { _, _ in }
+    }
+
+    private func sendReport(_ kind: String, bothWays: Bool) {
+        controller?.dismissTemplate(animated: true) { [weak self] _, _ in
+            guard let self = self else { return }
+            guard let fix = self.currentFix(maxAge: 60) else {
+                self.alert("GPS unavailable", "Wait for a reliable location and try again."); return
+            }
+            if !bothWays, fix.course < 0 || fix.speed < 2 {
+                self.alert("Direction unknown", "Drive a few metres so NooW knows your direction, or choose Both directions."); return
+            }
+            NoowAudioPlugin.shared.carPlayReport(kind: kind, at: fix, bothWays: bothWays) { [weak self] ok, message in
+                if ok { NoowAudioPlugin.shared.carPlayConfirm(kind == "crash" ? "Crash reported. Thank you." : "Police reported. Thank you.") }
+                self?.alert(ok ? "Reported" : "Not sent", message)
+            }
+        }
     }
 
     private func openSearch() {
