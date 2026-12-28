@@ -156,7 +156,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         updateTrip()
     }
     // v264: report a police check / radar or a crash from the CarPlay screen (same server function as the web app).
-    func carPlayReport(kind: String, at loc: CLLocation, completion: @escaping (Bool, String) -> Void) {
+    func carPlayReport(kind: String, at loc: CLLocation, bothWays: Bool = false, completion: @escaping (Bool, String) -> Void) {
         guard kind == "radar" || kind == "crash" else { completion(false, "Unknown report."); return }
         var key = reportKey
         if !isPublicKey(key), let d = UserDefaults.standard.dictionary(forKey: recoveryKey),
@@ -170,7 +170,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         req.setValue(key, forHTTPHeaderField: "apikey")
         if key.hasPrefix("eyJ") { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let heading: Double = (kind == "crash" || loc.course < 0 || loc.speed < 2) ? 360 : loc.course
+        let heading: Double = (bothWays || loc.course < 0 || loc.speed < 2) ? 360 : loc.course
         let body: [String: Any] = ["p_lat": loc.coordinate.latitude, "p_lon": loc.coordinate.longitude,
                                    "p_heading": heading, "p_road": "unknown road", "p_kind": kind,
                                    "p_device": carPlayDeviceId()]
