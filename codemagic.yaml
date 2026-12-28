@@ -645,6 +645,14 @@ workflows:
         npm install @capacitor-community/contacts@latest || npm install @capacitor-community/contacts@latest --legacy-peer-deps
         ls node_modules/@capacitor-community/contacts && touch $RUNNER_TEMP/with-contacts
       ignore_failure: true
+    - name: Keychain plugin (account stays after a new installation)
+      script: |
+        set -e
+        cd noow-chat
+        M=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+        npm install @aparajita/capacitor-secure-storage@^$M || npm install @aparajita/capacitor-secure-storage@^$M --legacy-peer-deps
+        ls node_modules/@aparajita/capacitor-secure-storage && touch $RUNNER_TEMP/with-keychain
+      ignore_failure: true
     - name: Create the iOS project
       script: |
         set -e
@@ -667,6 +675,10 @@ workflows:
         check() { ( cd ios/App; if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
           xcodebuild $SRC -scheme App -resolvePackageDependencies 2>&1 | tee $RUNNER_TEMP/packages.log ) }
         check || check || {
+          echo "## ⚠️ Packages did not match – trying without the Keychain part" >> $GITHUB_STEP_SUMMARY
+          npm uninstall @aparajita/capacitor-secure-storage || true; rm -f $RUNNER_TEMP/with-keychain; npx cap sync ios
+          check
+        } || {
           echo "## ⚠️ Packages did not match – trying without contacts" >> $GITHUB_STEP_SUMMARY
           grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
           npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
@@ -764,7 +776,11 @@ workflows:
         if [ -z "$NO_ENT" ] && [ -f ios/App/App/App.entitlements ]; then
           echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
           codesign -d --entitlements - $RUNNER_TEMP/App.xcarchive/Products/Applications/App.app 2>&1 | tail -5 >> $GITHUB_STEP_SUMMARY || true
-        elif ! archive; then
+        elif archive; then
+          echo "Built."
+        elif [ -f $RUNNER_TEMP/with-keychain ] && (npm uninstall @aparajita/capacitor-secure-storage || true) && npx cap sync ios && export NO_ENT= && archive; then
+          echo "## ⚠️ Built without the Keychain part" >> $GITHUB_STEP_SUMMARY
+        else
           if [ -f $RUNNER_TEMP/with-contacts ]; then
             echo "## ⚠️ Contacts part failed – building without it" >> $GITHUB_STEP_SUMMARY
             npm uninstall @capacitor-community/contacts || true
