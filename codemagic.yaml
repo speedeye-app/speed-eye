@@ -653,6 +653,494 @@ workflows:
         npm install @aparajita/capacitor-secure-storage@^$M || npm install @aparajita/capacitor-secure-storage@^$M --legacy-peer-deps
         ls node_modules/@aparajita/capacitor-secure-storage && touch $RUNNER_TEMP/with-keychain
       ignore_failure: true
+    - name: NooW call screen (rings like a phone call)
+      script: |
+        set -e
+        cd noow-chat
+        mkdir -p noow-call/ios/Sources/NoowCallPlugin
+        cat > noow-call/package.json <<'NOOWFILE'
+        {
+          "name": "noow-call",
+          "version": "1.0.0",
+          "description": "NooW Chat: real iPhone call screen",
+          "main": "index.js",
+          "files": ["ios/Sources", "Package.swift", "index.js"],
+          "capacitor": {"ios": {"src": "ios"}},
+          "peerDependencies": {"@capacitor/core": ">=8.0.0"}
+        }
+        NOOWFILE
+        cat > noow-call/Package.swift <<'NOOWFILE'
+        // swift-tools-version: 5.9
+        import PackageDescription
+
+        let package = Package(
+            name: "NoowCall",
+            platforms: [.iOS(.v15)],
+            products: [.library(name: "NoowCall", targets: ["NoowCallPlugin"])],
+            dependencies: [.package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0")],
+            targets: [
+                .target(
+                    name: "NoowCallPlugin",
+                    dependencies: [
+                        .product(name: "Capacitor", package: "capacitor-swift-pm"),
+                        .product(name: "Cordova", package: "capacitor-swift-pm")
+                    ],
+                    path: "ios/Sources/NoowCallPlugin")
+            ]
+        )
+        NOOWFILE
+        cat > noow-call/index.js <<'NOOWFILE'
+        module.exports = {}
+        NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowCallCenter.swift <<'NOOWFILE'
+        import Foundation
+        import UIKit
+        import AVFoundation
+        import CallKit
+        import PushKit
+        import Security
+        import UserNotifications
+
+        /* The iPhone's own call screen for NooW Chat.
+           The call itself (sound, video, encryption) stays in the web page. CallKit only rings and takes the answer:
+           while a CallKit call is alive the page can not use the microphone, so after "Accept" the app comes to the front,
+           the CallKit call is closed, and only then the page is told to answer.
+           The push carries no name and no number. The app asks the NooW server who is calling. */
+        @objc(NoowCallCenter)
+        public final class NoowCallCenter: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
+            public static let shared = NoowCallCenter()
+
+            // called by the AppDelegate at every start, also when the phone is locked and no window exists
+            @objc public static func boot() { shared.start() }
+
+            weak var plugin: NoowCallPlugin?
+            private(set) var token = ""
+            private var started = false
+            private var registry: PKPushRegistry?
+            private var provider: CXProvider?
+
+            private struct Ringing {
+                let uuid: UUID
+                let id: String
+                var answered = false
+                let since = Date()
+            }
+            private var ringing: Ringing?
+            private var timer: Timer?
+            private var audioOn = false
+            private var handedOver: Date?
+            private var tapNoteShown = false
+            private var task: UIBackgroundTaskIdentifier = .invalid
+
+            func start() {
+                if started { return }
+                started = true
+                let p = CXProvider(configuration: configuration())
+                p.setDelegate(self, queue: nil)
+                provider = p
+                let r = PKPushRegistry(queue: .main)
+                r.delegate = self
+                r.desiredPushTypes = [.voIP]
+                registry = r
+                NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+
+            private func configuration() -> CXProviderConfiguration {
+                let c = CXProviderConfiguration()
+                c.supportsVideo = true
+                c.maximumCallGroups = 1
+                c.maximumCallsPerCallGroup = 1
+                c.supportedHandleTypes = [.generic]
+                c.includesCallsInRecents = false
+                // no file = the iPhone's own ringtone
+                let ring = UserDefaults.standard.string(forKey: "noow.ring") ?? "iphone"
+                let file = "noow-ring-" + ring + ".wav"
+                if ring != "iphone", Bundle.main.path(forResource: file, ofType: nil) != nil { c.ringtoneSound = file }
+                if let path = Bundle.main.path(forResource: "noow-call-icon.png", ofType: nil) { c.iconTemplateImageData = try? Data(contentsOf: URL(fileURLWithPath: path)) }
+                return c
+            }
+
+            func setRing(_ name: String) {
+                UserDefaults.standard.set(name, forKey: "noow.ring")
+                provider?.configuration = configuration()
+            }
+
+            // MARK: push
+
+            public func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
+                guard type == .voIP else { return }
+                token = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
+                plugin?.send("voipToken", ["token": token])
+            }
+
+            public func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+                if type == .voIP { token = "" }
+            }
+
+            public func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
+                let id = (payload.dictionaryPayload["call"] as? String ?? "").lowercased()
+                report(id, completion)
+            }
+
+            // Apple's rule: every push of this kind must show a call, at once.
+            private func report(_ id: String, _ completion: @escaping () -> Void) {
+                let uuid = UUID(uuidString: id) ?? UUID()
+                let update = CXCallUpdate()
+                update.remoteHandle = CXHandle(type: .generic, value: "NooW")
+                update.localizedCallerName = "NooW"
+                update.hasVideo = true            // iPhone then unlocks and opens the app after "Accept"
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                beginTask()
+                provider?.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+                    DispatchQueue.main.async {
+                        completion()
+                        guard let self = self else { return }
+                        if error != nil {        // Do Not Disturb, or the same call twice
+                            if self.ringing == nil { self.endTask() }
+                            return
+                        }
+                        self.ringing = Ringing(uuid: uuid, id: id)
+                        self.tapNoteShown = false
+                        if NoowCallStore.load() == nil { self.finish(.failed); return }        // signed out on this phone
+                        self.plugin?.send("incoming", ["id": id])
+                        self.whoIsCalling(uuid, id)
+                        self.watch()
+                    }
+                }
+            }
+
+            private func whoIsCalling(_ uuid: UUID, _ id: String) {
+                rpc("noow_chat_call_poll", [:]) { [weak self] r in
+                    guard let self = self, let r = r, self.ringing?.uuid == uuid else { return }
+                    guard (r["id"] as? String)?.lowercased() == id, let phone = r["phone"] as? String else { return }
+                    let names = UserDefaults.standard.dictionary(forKey: "noow.names") as? [String: String] ?? [:]
+                    let update = CXCallUpdate()
+                    update.localizedCallerName = names[phone] ?? (r["name"] as? String) ?? phone
+                    update.hasVideo = true
+                    self.provider?.reportCall(with: uuid, updated: update)
+                }
+            }
+
+            // looks every 2 seconds if the caller gave up; after "Accept" it waits for the app to come to the front
+            private func watch() {
+                timer?.invalidate()
+                var beat = 0
+                let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                    guard let self = self, let c = self.ringing else { return }
+                    beat += 1
+                    if c.answered { self.tryHandOver(); return }
+                    if Date().timeIntervalSince(c.since) > 55 { self.finish(.unanswered); return }
+                    if beat % 8 == 0 {
+                        self.rpc("noow_chat_call_poll", ["p_call": c.id, "p_after": 0]) { [weak self] r in
+                            guard let self = self, let now = self.ringing, now.uuid == c.uuid, !now.answered, let state = r?["state"] as? String else { return }
+                            if state == "ended" || state == "missed" { self.finish(.remoteEnded) }
+                            else if state == "rejected" || state == "accepted" { self.finish(.answeredElsewhere) }
+                        }
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+
+            private func finish(_ reason: CXCallEndedReason) {
+                guard let c = ringing else { return }
+                ringing = nil
+                timer?.invalidate(); timer = nil
+                provider?.reportCall(with: c.uuid, endedAt: nil, reason: reason)
+                endTask()
+            }
+
+            // MARK: answer
+
+            public func providerDidReset(_ provider: CXProvider) { ringing = nil; timer?.invalidate(); timer = nil; audioOn = false; endTask() }
+
+            private var answeredAt: Date?
+            public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+                guard ringing?.uuid == action.callUUID else { action.fail(); return }
+                ringing?.answered = true
+                answeredAt = Date()
+                action.fulfill()
+                tryHandOver()
+            }
+
+            public func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+                if let c = ringing, c.uuid == action.callUUID {
+                    rpc("noow_chat_call_end", ["p_call": c.id, "p_state": c.answered ? "ended" : "rejected"]) { [weak self] _ in self?.endTask() }
+                    plugin?.send("declined", ["id": c.id])
+                    ringing = nil
+                    timer?.invalidate(); timer = nil
+                }
+                action.fulfill()
+            }
+
+            public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+                audioOn = true
+                if ringing == nil { release() }        // came too late: give the microphone back
+            }
+
+            public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { audioOn = false }
+
+            @objc private func becameActive() { if ringing?.answered == true { tryHandOver() } }
+
+            private func tryHandOver() {
+                guard let c = ringing, c.answered, let at = answeredAt else { return }
+                let waited = Date().timeIntervalSince(at)
+                if UIApplication.shared.applicationState != .active {
+                    if waited > 3, !tapNoteShown { tapNoteShown = true; tapNote() }
+                    if waited > 40 {
+                        rpc("noow_chat_call_end", ["p_call": c.id, "p_state": "ended"]) { _ in }
+                        finish(.failed)
+                    }
+                    return
+                }
+                // close the CallKit call only after iOS really gave us the sound, or it stays stuck
+                if !audioOn && waited < 2 { return }
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["noow.tap"])
+                finish(.answeredElsewhere)
+                handedOver = Date()
+                tell(c.id)
+            }
+
+            // wait until iOS took the sound back, then the page may use the microphone
+            private func tell(_ id: String) {
+                let waited = Date().timeIntervalSince(handedOver ?? Date())
+                if audioOn && waited < 1.5 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tell(id) }
+                    return
+                }
+                release()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.plugin?.send("answer", ["id": id]) }
+            }
+
+            private func release() {
+                audioOn = false
+                try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            }
+
+            private func tapNote() {
+                let n = UNMutableNotificationContent()
+                n.title = "NooW"
+                n.body = "Tap here to talk"
+                n.sound = .default
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "noow.tap", content: n, trigger: nil))
+            }
+
+            // MARK: called by the page
+
+            var ringingId: String { return ringing?.id ?? "" }
+
+            // the person answered or declined inside the app, or the call is over
+            func close(_ id: String, answered: Bool, done: @escaping () -> Void) {
+                guard let c = ringing, id.isEmpty || c.id == id.lowercased() else { done(); return }
+                _ = c
+                finish(answered ? .answeredElsewhere : .remoteEnded)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: done)
+            }
+
+            // MARK: server
+
+            private func rpc(_ name: String, _ args: [String: Any], _ done: @escaping ([String: Any]?) -> Void) {
+                guard let cfg = NoowCallStore.load(), let base = cfg["base"], let key = cfg["key"], let url = URL(string: base + "/rest/v1/rpc/" + name) else { done(nil); return }
+                var body = args
+                body["p_device"] = cfg["device"] ?? ""
+                body["p_secret"] = cfg["secret"] ?? ""
+                var q = URLRequest(url: url, timeoutInterval: 8)
+                q.httpMethod = "POST"
+                q.setValue(key, forHTTPHeaderField: "apikey")
+                if key.hasPrefix("eyJ") { q.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+                q.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                q.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                URLSession.shared.dataTask(with: q) { data, _, _ in
+                    let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                    DispatchQueue.main.async { done(o) }
+                }.resume()
+            }
+
+            private func beginTask() {
+                if task != .invalid { return }
+                task = UIApplication.shared.beginBackgroundTask(withName: "noow.call") { [weak self] in self?.endTask() }
+            }
+
+            private func endTask() {
+                if task == .invalid { return }
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
+        }
+
+        /* What the app needs to ask the server who is calling while the phone is locked: only in this iPhone's Keychain. */
+        enum NoowCallStore {
+            private static var query: [String: Any] {
+                return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "noow.call", kSecAttrAccount as String: "server"]
+            }
+            static func save(_ v: [String: String]) {
+                guard let d = try? JSONSerialization.data(withJSONObject: v) else { return }
+                SecItemDelete(query as CFDictionary)
+                var q = query
+                q[kSecValueData as String] = d
+                q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                SecItemAdd(q as CFDictionary, nil)
+            }
+            static func load() -> [String: String]? {
+                var q = query
+                q[kSecReturnData as String] = true
+                q[kSecMatchLimit as String] = kSecMatchLimitOne
+                var out: CFTypeRef?
+                guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+                return (try? JSONSerialization.jsonObject(with: d)) as? [String: String]
+            }
+            static func clear() { SecItemDelete(query as CFDictionary) }
+        }
+        NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowCallPlugin.swift <<'NOOWFILE'
+        import Foundation
+        import AVFoundation
+        import Capacitor
+
+        @objc(NoowCallPlugin)
+        public class NoowCallPlugin: CAPPlugin, CAPBridgedPlugin {
+            public let identifier = "NoowCallPlugin"
+            public let jsName = "NoowCall"
+            public let pluginMethods: [CAPPluginMethod] = [
+                CAPPluginMethod(name: "configure", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "setRing", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "setRoute", returnType: CAPPluginReturnPromise)
+            ]
+
+            override public func load() {
+                DispatchQueue.main.async {
+                    NoowCallCenter.shared.plugin = self
+                    NoowCallCenter.boot()
+                }
+            }
+
+            // kept until the page listens, so an answer from the lock screen is never lost
+            func send(_ event: String, _ data: [String: Any]) {
+                notifyListeners(event, data: data, retainUntilConsumed: true)
+            }
+
+            @objc func configure(_ call: CAPPluginCall) {
+                var v: [String: String] = [:]
+                for k in ["base", "key", "device", "secret"] { v[k] = call.getString(k) ?? "" }
+                NoowCallStore.save(v)
+                if let names = call.getObject("names") {
+                    var clean: [String: String] = [:]
+                    for (k, n) in names { if let s = n as? String { clean[k] = s } }
+                    UserDefaults.standard.set(clean, forKey: "noow.names")
+                }
+                let ring = call.getString("ring") ?? "iphone"
+                DispatchQueue.main.async {
+                    NoowCallCenter.shared.setRing(ring)
+                    call.resolve(["token": NoowCallCenter.shared.token])
+                }
+            }
+
+            @objc func setRing(_ call: CAPPluginCall) {
+                let ring = call.getString("ring") ?? "iphone"
+                DispatchQueue.main.async { NoowCallCenter.shared.setRing(ring); call.resolve() }
+            }
+
+            @objc func status(_ call: CAPPluginCall) {
+                DispatchQueue.main.async {
+                    let s = AVAudioSession.sharedInstance()
+                    call.resolve([
+                        "ringing": NoowCallCenter.shared.ringingId,
+                        "token": NoowCallCenter.shared.token,
+                        "category": s.category.rawValue,
+                        "mode": s.mode.rawValue,
+                        "outputs": s.currentRoute.outputs.map { $0.portType.rawValue }
+                    ])
+                }
+            }
+
+            @objc func close(_ call: CAPPluginCall) {
+                let id = call.getString("id") ?? "", answered = call.getBool("answered") ?? false
+                DispatchQueue.main.async { NoowCallCenter.shared.close(id, answered: answered) { call.resolve() } }
+            }
+
+            // signed out: this phone must not ring any more
+            @objc func clear(_ call: CAPPluginCall) {
+                NoowCallStore.clear()
+                UserDefaults.standard.removeObject(forKey: "noow.names")
+                call.resolve()
+            }
+
+            // moves the sound of the app itself; used only when the page's own way does not work
+            @objc func setRoute(_ call: CAPPluginCall) {
+                let speaker = call.getBool("speaker") ?? false, activate = call.getBool("activate") ?? false
+                DispatchQueue.main.async {
+                    let s = AVAudioSession.sharedInstance()
+                    var note = "ok"
+                    do {
+                        var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+                        if speaker { options.insert(.defaultToSpeaker) }
+                        try s.setCategory(.playAndRecord, mode: speaker ? .videoChat : .voiceChat, options: options)
+                        if activate { try s.setActive(true) }
+                        try s.overrideOutputAudioPort(speaker ? .speaker : .none)
+                    } catch { note = error.localizedDescription }
+                    call.resolve(["note": note, "outputs": s.currentRoute.outputs.map { $0.portType.rawValue }])
+                }
+            }
+        }
+        NOOWFILE
+        cat > $RUNNER_TEMP/sounds.py <<'NOOWFILE'
+        # makes the ringtones and message sounds of NooW Chat (no files from other people)
+        import math, struct, wave, sys, os
+        out = sys.argv[1]; os.makedirs(out, exist_ok=True); R = 22050
+        RINGS = {
+         'classic': ('sine', 2.5, [(880,0,.2),(660,.25,.2),(880,.5,.2),(660,.75,.2)]),
+         'marimba': ('triangle', 2.2, [(784,0,.18),(988,.15,.18),(1175,.3,.18),(988,.45,.18),(784,.6,.18),(1175,.9,.3)]),
+         'retro': ('square', 2.6, [(1318,0,.12),(1175,.13,.12),(740,.26,.22),(831,.5,.22),(1109,.74,.12),(988,.87,.12),(587,1,.22),(659,1.24,.22)]),
+         'bells': ('bell', 3.0, [(1568,0,.9),(1319,.35,.9),(1175,.7,.9),(784,1.05,1.2)]),
+         'digital': ('square', 1.8, [(1400,0,.07),(1400,.12,.07),(1400,.24,.07),(1400,.5,.07),(1400,.62,.07),(1400,.74,.07)]),
+         'soft': ('sine', 3.2, [(523,0,.5),(659,.4,.5),(784,.8,.5),(1047,1.2,.8)]),
+         'pulse': ('saw', 1.6, [(440,0,.35),(440,.5,.35)]),
+         'harp': ('triangle', 2.8, [(523,0,.4),(659,.08,.4),(784,.16,.4),(1047,.24,.4),(1319,.32,.5),(1568,.4,.7)])}
+        TONES = {
+         'pop': ('sine', [(1046,0,.09),(1318,.09,.12)]), 'ding': ('bell', [(1760,0,.6)]), 'chime': ('triangle', [(1319,0,.2),(1760,.12,.4)]),
+         'drop': ('sine', [(1600,0,.06),(900,.05,.12)]), 'knock': ('square', [(180,0,.05),(180,.14,.05)]), 'bubble': ('sine', [(600,0,.06),(900,.06,.06),(1300,.12,.1)]),
+         'note': ('triangle', [(988,0,.12),(1319,.12,.12),(1976,.24,.3)])}
+        def tone(w, p):
+            x = p - math.floor(p)
+            if w == 'square': return .6 if x < .5 else -.6
+            if w == 'saw': return 1.4 * x - .7
+            if w == 'triangle': return 4 * abs(x - .5) - 1
+            if w == 'bell': return .62 * math.sin(6.28318 * p) + .28 * math.sin(6.28318 * p * 2.76) + .14 * math.sin(6.28318 * p * 5.4)
+            return .85 * math.sin(6.28318 * p) + .15 * math.sin(12.56636 * p)
+        def make(w, notes, sec, echo):
+            N = int(R * sec); f = [0.0] * N
+            for hz, at, ln in notes:
+                a = int(at * R); L = int(ln * 1.6 * R)
+                for k in range(min(L, N - a)):
+                    f[a + k] += tone(w, hz * k / R) * min(1, k / 110) * math.exp(-3.2 * k / L) * min(1, (L - k) / 300)
+            if echo:
+                d = int(.13 * R)
+                for i in range(d, N): f[i] += .26 * f[i - d]
+            top = max(abs(v) for v in f) or 1
+            return [v / top for v in f]
+        def save(name, f, vol=.92):
+            w = wave.open(os.path.join(out, name), 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(R)
+            w.writeframes(b''.join(struct.pack('<h', int(v * vol * 32767)) for v in f)); w.close()
+        for k, (w, p, n) in RINGS.items():
+            one = make(w, n, p, True); save('noow-ring-' + k + '.wav', one * max(1, int(12 / p)))
+            if k == 'marimba': save('noow-ring.wav', (one * 20)[:int(R * 28)])      # when a call comes as a notification
+        for k, (w, n) in TONES.items():
+            save('noow-msg-' + k + '.wav', make(w, n, n[-1][1] + n[-1][2] * 1.6 + .35, True))
+        print(len(os.listdir(out)), 'sounds')
+        NOOWFILE
+        python3 $RUNNER_TEMP/sounds.py $RUNNER_TEMP/sounds
+        echo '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' | base64 --decode > $RUNNER_TEMP/sounds/noow-call-icon.png
+        # a packed copy, so that the build sees a normal package and not a link
+        T=$(cd noow-call && npm pack --silent | tail -1)
+        npm install ./noow-call/$T || npm install ./noow-call/$T --legacy-peer-deps
+        ls node_modules/noow-call/Package.swift && touch $RUNNER_TEMP/with-call
+      ignore_failure: true
     - name: Create the iOS project
       script: |
         set -e
@@ -679,6 +1167,11 @@ workflows:
           npm uninstall @aparajita/capacitor-secure-storage || true; rm -f $RUNNER_TEMP/with-keychain; npx cap sync ios
           check
         } || {
+          echo "## ⚠️ Packages did not match – trying without the call screen" >> $GITHUB_STEP_SUMMARY
+          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+          npm uninstall noow-call || true; rm -f $RUNNER_TEMP/with-call; npx cap sync ios
+          check
+        } || {
           echo "## ⚠️ Packages did not match – trying without contacts" >> $GITHUB_STEP_SUMMARY
           grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
           npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
@@ -702,6 +1195,7 @@ workflows:
         $B -c "Add :NSContactsUsageDescription string NooW Chat checks which of your contacts use NooW Chat. Only encrypted fingerprints of the numbers are sent, never names." $P
         $B -c "Add :UIBackgroundModes array" $P || true
         $B -c "Add :UIBackgroundModes:0 string audio" $P
+        $B -c "Add :UIBackgroundModes:1 string voip" $P
         $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
         $B -c "Add :CFBundleURLTypes array" $P || true
         $B -c "Add :CFBundleURLTypes:0 dict" $P
@@ -728,7 +1222,12 @@ workflows:
             i = s.rstrip().rfind('}')
             s = s[:i] + add + s[i:]
             p.write_text(s)
-        print(s[-900:])
+        # the call screen must be ready at every start, also with a locked phone and no window
+        if 'NoowCallCenter' not in s:
+            a = s.index('{', s.index('didFinishLaunchingWithOptions')) + 1
+            s = s[:a] + '\n        if let c = NSClassFromString("NoowCallCenter") as? NSObject.Type { _ = c.perform(NSSelectorFromString("boot")) }' + s[a:]
+            p.write_text(s)
+        print(s[:900]); print(s[-900:])
         PY
           cat > ios/App/App/App.entitlements <<'XML'
         <?xml version="1.0" encoding="UTF-8"?>
@@ -772,6 +1271,8 @@ workflows:
         }
         if archive; then
           echo "Built."
+        elif [ -f $RUNNER_TEMP/with-call ] && { echo "## ⚠️ The call screen did not build. Send this text to Claude:" >> $GITHUB_STEP_SUMMARY; grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true; rm -f $RUNNER_TEMP/with-call; npm uninstall noow-call || true; } && npx cap sync ios && archive; then
+          echo "## ⚠️ Built without the call screen" >> $GITHUB_STEP_SUMMARY
         elif [ -f $RUNNER_TEMP/with-keychain ] && (npm uninstall @aparajita/capacitor-secure-storage || true) && npx cap sync ios && archive; then
           echo "## ⚠️ Built without the Keychain part" >> $GITHUB_STEP_SUMMARY
         elif [ -f $RUNNER_TEMP/with-contacts ] && (npm uninstall @capacitor-community/contacts || true) && npx cap sync ios && archive; then
@@ -784,6 +1285,8 @@ workflows:
         # 2. Put the push permission into the finished app. Apple keeps the permissions found here when it signs.
         APP=$(find $RUNNER_TEMP/App.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)
         [ -d "$APP" ] || { echo "## ❌ No app found after the build" >> $GITHUB_STEP_SUMMARY; exit 1; }
+        # ringtones and message sounds: iPhone looks for them directly inside the app
+        cp $RUNNER_TEMP/sounds/*.wav $RUNNER_TEMP/sounds/noow-call-icon.png "$APP/" || echo "## ⚠️ No sounds inside" >> $GITHUB_STEP_SUMMARY
         cat > $RUNNER_TEMP/sign.plist <<EOF
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -817,6 +1320,8 @@ workflows:
           exit 1
         fi
         echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
+        IPAAPP=$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)
+        if [ -f $RUNNER_TEMP/with-call ] && grep -q NoowCallPlugin "$IPAAPP/capacitor.config.json"; then echo "## ✅ Call screen inside, sounds: $(ls "$IPAAPP" | grep -c '^noow-.*wav')" >> $GITHUB_STEP_SUMMARY; fi
         # 4. Upload.
         if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
           echo "## ❌ The upload failed" >> $GITHUB_STEP_SUMMARY
