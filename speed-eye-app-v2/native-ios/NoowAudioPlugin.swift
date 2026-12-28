@@ -205,12 +205,67 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     }
     // v265: keep the last limit while the car stands still (a parked car has no direction, so no road match)
     private var carLimitHold: (limit: Int, at: Date, loc: CLLocation)? = nil
+    // v268: many roads have no limit in the map copy; like the phone page, ask TomTom (limited per day).
+    private var ttLimitBusy = false
+    private var ttLimitAt = Date.distantPast
+    private var ttLimitAsked: CLLocation?
+    private var ttLimitLast: (limit: Int, loc: CLLocation, course: Double, at: Date)? = nil
+    private func courseGap(_ a: Double, _ b: Double) -> Double {
+        return abs((a - b + 540).truncatingRemainder(dividingBy: 360) - 180)
+    }
+    private func tomTomLimit(_ loc: CLLocation) -> Int? {
+        if let t = ttLimitLast, Date().timeIntervalSince(t.at) < 90, loc.distance(from: t.loc) < 250,
+           loc.course < 0 || t.course < 0 || courseGap(loc.course, t.course) < 40 { return t.limit }
+        let key = trafficKey.isEmpty ? (UserDefaults.standard.string(forKey: "noow.ttKey") ?? "") : trafficKey
+        guard !key.isEmpty, !ttLimitBusy, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 30,
+              loc.speed >= 2, loc.course >= 0, Date().timeIntervalSince(ttLimitAt) > 8 else { return nil }
+        if let asked = ttLimitAsked, loc.distance(from: asked) < 120, Date().timeIntervalSince(ttLimitAt) < 30 { return nil }
+        guard trafficBudget("limit", maximum: 600) else { return nil }
+        var c = URLComponents()
+        c.scheme = "https"; c.host = "api.tomtom.com"
+        c.path = String(format: "/search/2/reverseGeocode/%.6f,%.6f.json", loc.coordinate.latitude, loc.coordinate.longitude)
+        c.queryItems = [URLQueryItem(name: "returnSpeedLimit", value: "true"), URLQueryItem(name: "radius", value: "30"),
+                        URLQueryItem(name: "heading", value: String(format: "%.1f", loc.course)), URLQueryItem(name: "key", value: key)]
+        guard let url = c.url else { return nil }
+        ttLimitBusy = true; ttLimitAt = Date(); ttLimitAsked = loc
+        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            var value: Int? = nil
+            if let res = response as? HTTPURLResponse, res.statusCode == 200, let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let list = obj["addresses"] as? [[String: Any]], let first = list.first,
+               let address = first["address"] as? [String: Any], let text = address["speedLimit"] as? String {
+                let digits = text.prefix { $0.isNumber || $0 == "." }
+                if let n = Double(digits), n > 0 {
+                    let kmh = text.uppercased().contains("MPH") ? n * 1.609344 : n
+                    let r = Int(kmh.rounded())
+                    if r >= 5 && r <= 200 { value = r }
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.ttLimitBusy = false
+                if let v = value { self.ttLimitLast = (limit: v, loc: loc, course: loc.course, at: Date()) }
+            }
+        }.resume()
+        return nil
+    }
     func carPlayLimit(at loc: CLLocation) -> Int? {
-        if Date().timeIntervalSince(webLimitAt) < 5 { return webLimit > 0 ? webLimit : nil }
-        ensureNativeRoads(loc)
-        let found = Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
+        // v268: the phone page's limit wins only when it knows one; "unknown" on the phone falls through to
+        // the road copy and TomTom instead of blanking the car screen (the sign kept disappearing)
+        var found: Int? = nil
+        if Date().timeIntervalSince(webLimitAt) < 5, webLimit > 0 { found = webLimit }
+        if found == nil {
+            ensureNativeRoads(loc)
+            found = (Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil) ?? tomTomLimit(loc)
+        }
         if let f = found { carLimitHold = (limit: f, at: Date(), loc: loc); return f }
-        if let h = carLimitHold, loc.speed < 2, Date().timeIntervalSince(h.at) < 600, loc.distance(from: h.loc) < 80 { return h.limit }
+        if let h = carLimitHold {
+            let age = Date().timeIntervalSince(h.at), away = loc.distance(from: h.loc)
+            // parked: keep it 10 min; driving: keep it through short gaps (junctions, weak GPS) for 25 s / 400 m
+            if loc.speed < 2, age < 600, away < 80 { return h.limit }
+            if age < 25, away < 400 { return h.limit }
+        }
         return nil
     }
     func ensureNativeRoads(_ loc: CLLocation) {
@@ -895,6 +950,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 self.trafficGeneration += 1
                 self.nativeFlowBusy = false; self.nativeIncidentBusy = false
                 self.trafficKey = suppliedTrafficKey
+                UserDefaults.standard.set(suppliedTrafficKey, forKey: "noow.ttKey")
             }
             // Preserve newly fetched native incidents if a background WebView wakes briefly.
             let nativeLocal = !self.phoneForeground && !self.trafficKey.isEmpty ? self.points.filter { $0.local && ($0.expires ?? 0) > Date().timeIntervalSince1970*1000 } : []
@@ -1362,7 +1418,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         // Only confirmed mapped limits, no voice and no repeated interval alarm.
         if !phoneForeground && (speedOn || carPlayConnected) { ensureNativeRoads(loc) }
-        let limit = Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil
+        let limit = (Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil) ?? tomTomLimit(loc)
         observeSpeed(kmh:loc.speed >= 0 ? loc.speed*3.6 : -1,limit:Double(limit ?? 0),enabled:speedOn,mode:soundMode)
     }
     public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
