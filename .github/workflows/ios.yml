@@ -416,7 +416,7 @@ jobs:
             # Mandatory simulator bridge round-trip before every archive, including fallback.
             bash speed-eye-app-v2/native-ios/native-bridge-smoke.sh speed-eye-app-v2 || return 1
             if [ "${NOOW_CARPLAY_ENABLED:-0}" = "1" ]; then
-              bash speed-eye-app-v2/native-ios/build-carplay.sh speed-eye-app-v2 "${{ github.run_number }}"
+              bash speed-eye-app-v2/native-ios/build-carplay.sh speed-eye-app-v2 "$((300 + ${{ github.run_number }}))"
               return $?
             fi
             ( cd ios/App
@@ -425,7 +425,7 @@ jobs:
               xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
                 -archivePath $RUNNER_TEMP/App.xcarchive archive \
                 DEVELOPMENT_TEAM=$TEAM_ID \
-                MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+                MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((300 + ${{ github.run_number }})) \
                 TARGETED_DEVICE_FAMILY=1 \
                 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log ) || return 1
             # The archive is built unsigned; Apple signs it in the cloud during the upload.
