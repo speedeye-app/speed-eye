@@ -80,7 +80,7 @@ jobs:
           $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
           $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
           $B -c "Delete :NSMicrophoneUsageDescription" $P || true
-          $B -c "Add :NSMicrophoneUsageDescription string NooW uses your microphone when you choose voice messages or voice and video calls in Chat." $P
+          # v295: Chat is its own app now; the radar app does not use the microphone
           $B -c "Add :UIRequiresFullScreen bool true" $P || true
           plutil -lint $P
           cat $P
