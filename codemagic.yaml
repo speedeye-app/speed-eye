@@ -1407,6 +1407,7 @@ workflows:
                 RTCAudioSession.sharedInstance().isAudioEnabled = false
                 tellPage(c, reason)
                 if call === c { call = nil }
+                screenAtEar()
                 center.voiceOver()
             }
 
@@ -1427,6 +1428,16 @@ workflows:
                 s.isAudioEnabled = false
             }
 
+            // At the ear the screen goes dark and does not react to the cheek (it could close the call or open another app).
+            // Not with the loudspeaker, headphones or a car.
+            private func screenAtEar() {
+                var dark = false
+                if let c = call, c.accepted, !c.over, !c.speaker {
+                    dark = !AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker }
+                }
+                if UIDevice.current.isProximityMonitoringEnabled != dark { UIDevice.current.isProximityMonitoringEnabled = dark }
+            }
+
             private func route(_ c: Call) {
                 let s = RTCAudioSession.sharedInstance()
                 s.lockForConfiguration()
@@ -1438,6 +1449,7 @@ workflows:
                 guard let c = call else { return }
                 c.speaker = on
                 route(c)
+                screenAtEar()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if self?.call === c { self?.tellPage(c) } }
             }
 
@@ -1505,6 +1517,7 @@ workflows:
 
             private func tellPage(_ c: Call, _ reason: String = "") {
                 if !c.accepted { return }
+                screenAtEar()
                 center.plugin?.send("voice", info(c, reason))
             }
 
