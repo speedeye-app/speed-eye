@@ -189,6 +189,24 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             DispatchQueue.main.async { completion(ok, ok ? "Thanks, reported." : message) }
         }.resume()
     }
+    // v293: reads public lists (parkings, deals) for the car screen
+    func carPlayRPC(_ name: String, _ body: [String: Any], completion: @escaping (Any?) -> Void) {
+        var key = reportKey
+        if !isPublicKey(key), let d = UserDefaults.standard.dictionary(forKey: recoveryKey),
+           let saved = d["publicReportKey"] as? String, isPublicKey(saved) { key = saved }
+        guard isPublicKey(key), let url = URL(string: "https://ajkrpwnvceemlnsltsbo.supabase.co/rest/v1/rpc/" + name) else { completion(nil); return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue(key, forHTTPHeaderField: "apikey")
+        if key.hasPrefix("eyJ") { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            var value: Any? = nil
+            if let res = response as? HTTPURLResponse, res.statusCode == 200, let data = data { value = try? JSONSerialization.jsonObject(with: data) }
+            DispatchQueue.main.async { completion(value) }
+        }.resume()
+    }
     private func carPlayDeviceId() -> String {
         let key = "noow.carplayDevice"
         if let id = UserDefaults.standard.string(forKey: key), id.count == 36 { return id }
