@@ -114,16 +114,17 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         cp.automaticallyHidesNavigationBar = false
         cp.hidesButtonsWithNavigationBar = false
         template = cp
-        // v293: Apple allows 2 + 2 buttons on top and 4 at the side. Police, Crash, Parking and Deals are always visible.
-        cp.leadingNavigationBarButtons = [
-            CPBarButton(image: NoowCarPlaySceneDelegate.barImage("👮", color: nil)) { [weak self] _ in self?.home { self?.askDirection("radar") } },
-            CPBarButton(image: NoowCarPlaySceneDelegate.barImage("💥", color: nil)) { [weak self] _ in self?.home { self?.askDirection("crash") } }
-        ]
-        cp.trailingNavigationBarButtons = [
-            CPBarButton(image: NoowCarPlaySceneDelegate.barImage("P", color: UIColor(red: 0.04, green: 0.35, blue: 0.80, alpha: 1))) { [weak self] _ in self?.home { self?.openParking() } },
-            CPBarButton(image: NoowCarPlaySceneDelegate.barImage("D", color: UIColor(red: 0.82, green: 0.02, blue: 0.18, alpha: 1))) { [weak self] _ in self?.home { self?.openDeals() } }
-        ]
-        updateMapButtons()
+        // v293: Apple allows 4 buttons at the bottom right and 2 + 2 on top. Police, Crash, Parking and Deals are at the bottom right.
+        let police = CPMapButton { [weak self] _ in self?.home { self?.askDirection("radar") } }
+        police.image = NoowCarPlaySceneDelegate.barImage("👮", color: nil)
+        let crash = CPMapButton { [weak self] _ in self?.home { self?.askDirection("crash") } }
+        crash.image = NoowCarPlaySceneDelegate.barImage("💥", color: nil)
+        let parking = CPMapButton { [weak self] _ in self?.home { self?.openParking() } }
+        parking.image = NoowCarPlaySceneDelegate.barImage("P", color: UIColor(red: 0.04, green: 0.35, blue: 0.80, alpha: 1))
+        let deals = CPMapButton { [weak self] _ in self?.home { self?.openDeals() } }
+        deals.image = NoowCarPlaySceneDelegate.barImage("D", color: UIColor(red: 0.82, green: 0.02, blue: 0.18, alpha: 1))
+        cp.mapButtons = [police, crash, parking, deals]
+        updateTopButtons()
         interfaceController.setRootTemplate(cp, animated: false) { _, _ in }
         map.setUserTrackingMode(.none, animated: false)
         following = true
@@ -165,26 +166,14 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         NoowAudioPlugin.shared.setCarPlayConnected(false)
     }
 
-    private static func buttonImage(_ symbol: String, fallback: String) -> UIImage {
-        let size = CGSize(width: 22, height: 22)
+    // icon for the top bar: takes the colour of the bar, so it is visible by day and by night
+    private static func topImage(_ symbol: String) -> UIImage {
         let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let picture = renderer.image { _ in
-            if let sym = UIImage(systemName: symbol, withConfiguration: config)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
-                let s = sym.size
-                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2, width: s.width, height: s.height))
-            } else {
-                let text = fallback as NSString
-                let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 11, weight: .heavy),
-                                                            .foregroundColor: UIColor.white]
-                let t = text.size(withAttributes: attrs)
-                text.draw(at: CGPoint(x: (size.width - t.width) / 2, y: (size.height - t.height) / 2), withAttributes: attrs)
-            }
-        }
-        return picture.withRenderingMode(.alwaysOriginal)
+        let picture = UIImage(systemName: symbol, withConfiguration: config) ?? UIImage()
+        return picture.withRenderingMode(.alwaysTemplate)
     }
 
-    // small picture for the top bar: an emoji, or a white letter on a coloured square
+    // small picture for a map button: an emoji, or a white letter on a coloured square
     private static func barImage(_ text: String, color: UIColor?) -> UIImage {
         let size = CGSize(width: 22, height: 22)
         let picture = UIGraphicsImageRenderer(size: size).image { _ in
@@ -201,30 +190,26 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         return picture.withRenderingMode(.alwaysOriginal)
     }
 
-    // side buttons: search (or stop while navigating), +, -, 2D/3D. The map always follows the car, so no arrow is needed.
-    private func updateMapButtons() {
+    // top buttons: search (or stop while navigating), 2D/3D, -, +. The map always follows the car, so no arrow is needed.
+    private func updateTopButtons() {
         guard let template = template else { return }
-        let first: CPMapButton
+        let first: CPBarButton
         if navigation == nil {
-            first = CPMapButton { [weak self] _ in self?.home { self?.openPlaces() } }
-            first.image = NoowCarPlaySceneDelegate.buttonImage("magnifyingglass", fallback: "S")
+            first = CPBarButton(image: NoowCarPlaySceneDelegate.topImage("magnifyingglass")) { [weak self] _ in self?.home { self?.openPlaces() } }
         } else {
-            first = CPMapButton { [weak self] _ in self?.clearRoute(cancel: true) }
-            first.image = NoowCarPlaySceneDelegate.buttonImage("xmark", fallback: "X")
+            first = CPBarButton(image: NoowCarPlaySceneDelegate.topImage("xmark")) { [weak self] _ in self?.clearRoute(cancel: true) }
         }
-        let zoomIn = CPMapButton { [weak self] _ in self?.zoom(by: 1 / 1.7) }
-        zoomIn.image = NoowCarPlaySceneDelegate.buttonImage("plus", fallback: "+")
-        let zoomOut = CPMapButton { [weak self] _ in self?.zoom(by: 1.7) }
-        zoomOut.image = NoowCarPlaySceneDelegate.buttonImage("minus", fallback: "-")
-        let view = CPMapButton { [weak self] _ in
+        let view = CPBarButton(image: NoowCarPlaySceneDelegate.topImage(is3D ? "view.2d" : "view.3d")) { [weak self] _ in
             guard let self = self else { return }
             if self.following { self.is3D.toggle() }
             self.following = true
             if let fix = self.lastFix { self.applyCamera(fix, animated: true) }
-            self.updateMapButtons()
+            self.updateTopButtons()
         }
-        view.image = NoowCarPlaySceneDelegate.buttonImage(is3D ? "view.2d" : "view.3d", fallback: is3D ? "2D" : "3D")
-        template.mapButtons = [first, zoomIn, zoomOut, view]
+        let zoomOut = CPBarButton(image: NoowCarPlaySceneDelegate.topImage("minus")) { [weak self] _ in self?.zoom(by: 1.7) }
+        let zoomIn = CPBarButton(image: NoowCarPlaySceneDelegate.topImage("plus")) { [weak self] _ in self?.zoom(by: 1 / 1.7) }
+        template.leadingNavigationBarButtons = [first, view]
+        template.trailingNavigationBarButtons = [zoomIn, zoomOut]
     }
 
     // every button first closes what is still open (a list, the keyboard or a message)
@@ -730,7 +715,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         following = true
         applyCamera(fix, animated: true)
         NoowAudioPlugin.shared.setCarPlayNavigation(true)
-        updateMapButtons()
+        updateTopButtons()
         updateGuidance(fix)
     }
 
@@ -748,7 +733,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         route = nil; trip = nil; destination = nil
         template?.hideTripPreviews()
         NoowAudioPlugin.shared.setCarPlayNavigation(false)
-        updateMapButtons()
+        updateTopButtons()
         following = true
         if let fix = lastFix { applyCamera(fix, animated: true) }
     }
