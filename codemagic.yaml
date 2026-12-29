@@ -677,13 +677,15 @@ workflows:
             name: "NoowCall",
             platforms: [.iOS(.v15)],
             products: [.library(name: "NoowCall", targets: ["NoowCallPlugin"])],
-            dependencies: [.package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0")],
+            dependencies: [.package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0"),
+                           .package(url: "https://github.com/stasel/WebRTC.git", from: "159.0.0")],
             targets: [
                 .target(
                     name: "NoowCallPlugin",
                     dependencies: [
                         .product(name: "Capacitor", package: "capacitor-swift-pm"),
-                        .product(name: "Cordova", package: "capacitor-swift-pm")
+                        .product(name: "Cordova", package: "capacitor-swift-pm"),
+                        .product(name: "WebRTC", package: "WebRTC")
                     ],
                     path: "ios/Sources/NoowCallPlugin")
             ]
@@ -702,7 +704,7 @@ workflows:
         import UserNotifications
 
         /* The iPhone's own call screen for NooW Chat.
-           The call itself (sound, video, encryption) stays in the web page. CallKit only rings and takes the answer:
+           A voice call is made by the app itself (NoowVoice.swift). A video call stays in the web page and CallKit only rings:
            while a CallKit call is alive the page can not use the microphone, so after "Accept" the app comes to the front,
            the CallKit call is closed, and only then the page is told to answer.
            The push carries no name and no number. The app asks the NooW server who is calling. */
@@ -717,12 +719,13 @@ workflows:
             private(set) var token = ""
             private var started = false
             private var registry: PKPushRegistry?
-            private var provider: CXProvider?
+            private(set) var provider: CXProvider?
 
             private struct Ringing {
                 let uuid: UUID
                 let id: String
                 var answered = false
+                var native = false        // a voice call that the app takes itself
                 let since = Date()
             }
             private var ringing: Ringing?
@@ -779,16 +782,17 @@ workflows:
 
             public func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
                 let id = (payload.dictionaryPayload["call"] as? String ?? "").lowercased()
-                report(id, completion)
+                report(id, (payload.dictionaryPayload["kind"] as? String) == "video", completion)
             }
 
             // Apple's rule: every push of this kind must show a call, at once.
-            private func report(_ id: String, _ completion: @escaping () -> Void) {
+            private func report(_ id: String, _ video: Bool, _ completion: @escaping () -> Void) {
+                let native = !video && NoowVoice.shared.ready
                 let uuid = UUID(uuidString: id) ?? UUID()
                 let update = CXCallUpdate()
                 update.remoteHandle = CXHandle(type: .generic, value: "NooW")
                 update.localizedCallerName = "NooW"
-                update.hasVideo = true            // iPhone then unlocks and opens the app after "Accept"
+                update.hasVideo = !native            // video: iPhone then unlocks and opens the app after "Accept"
                 update.supportsHolding = false
                 update.supportsGrouping = false
                 update.supportsUngrouping = false
@@ -802,7 +806,13 @@ workflows:
                             if self.ringing == nil { self.endTask() }
                             return
                         }
-                        self.ringing = Ringing(uuid: uuid, id: id)
+                        if NoowVoice.shared.call != nil {        // already talking: one call at a time
+                            self.provider?.reportCall(with: uuid, endedAt: nil, reason: .unanswered)
+                            self.rpc("noow_chat_call_end", ["p_call": id, "p_state": "busy"]) { _ in }
+                            self.endTask()
+                            return
+                        }
+                        self.ringing = Ringing(uuid: uuid, id: id, native: native)
                         self.tapNoteShown = false
                         if NoowCallStore.load() == nil { self.finish(.failed); return }        // signed out on this phone
                         self.plugin?.send("incoming", ["id": id])
@@ -819,8 +829,11 @@ workflows:
                     let names = UserDefaults.standard.dictionary(forKey: "noow.names") as? [String: String] ?? [:]
                     let update = CXCallUpdate()
                     update.localizedCallerName = names[phone] ?? (r["name"] as? String) ?? phone
-                    update.hasVideo = true
+                    var native = self.ringing?.native ?? false
+                    if native && !NoowVoice.shared.prepare(uuid, id, r) { native = false; self.ringing?.native = false }
+                    update.hasVideo = !native
                     self.provider?.reportCall(with: uuid, updated: update)
+                    if native, self.ringing?.answered == true { self.takeVoice(uuid) }
                 }
             }
 
@@ -831,7 +844,10 @@ workflows:
                 let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                     guard let self = self, let c = self.ringing else { return }
                     beat += 1
-                    if c.answered { self.tryHandOver(); return }
+                    if c.answered {
+                        if !c.native { self.tryHandOver() } else if let at = self.answeredAt, Date().timeIntervalSince(at) > 8 { self.finish(.failed) } else if beat % 6 == 0 { self.whoIsCalling(c.uuid, c.id) }
+                        return
+                    }
                     if Date().timeIntervalSince(c.since) > 55 { self.finish(.unanswered); return }
                     if beat % 8 == 0 {
                         self.rpc("noow_chat_call_poll", ["p_call": c.id, "p_after": 0]) { [weak self] r in
@@ -849,27 +865,47 @@ workflows:
                 guard let c = ringing else { return }
                 ringing = nil
                 timer?.invalidate(); timer = nil
+                NoowVoice.shared.drop(c.uuid)
                 provider?.reportCall(with: c.uuid, endedAt: nil, reason: reason)
                 endTask()
             }
 
+            // "Accept" for a voice call: from here on NoowVoice has the call
+            private func takeVoice(_ uuid: UUID) {
+                guard NoowVoice.shared.accept(uuid) else { return }
+                ringing = nil
+                timer?.invalidate(); timer = nil
+            }
+            func voiceConnected() { endTask() }
+            func voiceOver() { endTask() }
+
             // MARK: answer
 
-            public func providerDidReset(_ provider: CXProvider) { ringing = nil; timer?.invalidate(); timer = nil; audioOn = false; endTask() }
+            public func providerDidReset(_ provider: CXProvider) { if let v = NoowVoice.shared.call { _ = NoowVoice.shared.hangUp(v.uuid) }; ringing = nil; timer?.invalidate(); timer = nil; audioOn = false; endTask() }
 
             private var answeredAt: Date?
             public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
                 guard ringing?.uuid == action.callUUID else { action.fail(); return }
                 ringing?.answered = true
                 answeredAt = Date()
+                if ringing?.native == true {
+                    action.fulfill()
+                    takeVoice(action.callUUID)        // not prepared yet (slow network): whoIsCalling() takes it as soon as it is
+                    return
+                }
                 action.fulfill()
                 tryHandOver()
             }
 
+            public func provider(_ provider: CXProvider, perform action: CXStartCallAction) { NoowVoice.shared.started(action) }
+            public func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) { NoowVoice.shared.muted(action.isMuted); action.fulfill() }
+
             public func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+                if ringing?.uuid != action.callUUID, NoowVoice.shared.hangUp(action.callUUID) { action.fulfill(); return }
                 if let c = ringing, c.uuid == action.callUUID {
                     rpc("noow_chat_call_end", ["p_call": c.id, "p_state": c.answered ? "ended" : "rejected"]) { [weak self] _ in self?.endTask() }
                     plugin?.send("declined", ["id": c.id])
+                    NoowVoice.shared.drop(c.uuid)
                     ringing = nil
                     timer?.invalidate(); timer = nil
                 }
@@ -877,11 +913,12 @@ workflows:
             }
 
             public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+                if NoowVoice.shared.call?.accepted == true || ringing?.native == true { NoowVoice.shared.activated(audioSession); return }
                 audioOn = true
                 if ringing == nil { release() }        // came too late: give the microphone back
             }
 
-            public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { audioOn = false }
+            public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { NoowVoice.shared.deactivated(audioSession); audioOn = false }
 
             @objc private func becameActive() { if ringing?.answered == true { tryHandOver() } }
 
@@ -942,7 +979,7 @@ workflows:
 
             // MARK: server
 
-            private func rpc(_ name: String, _ args: [String: Any], _ done: @escaping ([String: Any]?) -> Void) {
+            func rpc(_ name: String, _ args: [String: Any], _ done: @escaping ([String: Any]?) -> Void) {
                 guard let cfg = NoowCallStore.load(), let base = cfg["base"], let key = cfg["key"], let url = URL(string: base + "/rest/v1/rpc/" + name) else { done(nil); return }
                 var body = args
                 body["p_device"] = cfg["device"] ?? ""
@@ -995,6 +1032,526 @@ workflows:
             static func clear() { SecItemDelete(query as CFDictionary) }
         }
         NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowVoice.swift <<'NOOWFILE'
+        import Foundation
+        import UIKit
+        import AVFoundation
+        import CallKit
+        import CryptoKit
+        import WebRTC
+
+        /* A voice call of NooW Chat made by the iPhone itself, not by the web page.
+           The app owns the sound, so ear / loudspeaker / Bluetooth work like in a normal phone call, the call works with a locked
+           phone, and after "Accept" the sound starts at once. The encryption is the same as in the page: the server only carries
+           text that it can not read. Everything here runs on the main thread. */
+        final class NoowVoice: NSObject, RTCPeerConnectionDelegate {
+            static let shared = NoowVoice()
+
+            private static let factory: RTCPeerConnectionFactory = {
+                RTCInitializeSSL()
+                return RTCPeerConnectionFactory()
+            }()
+
+            final class Call {
+                let uuid: UUID
+                var id: String
+                var phone = ""
+                var name = ""
+                let out: Bool
+                var key: SymmetricKey?
+                var pc: RTCPeerConnection?
+                var track: RTCAudioTrack?
+                var answer: RTCSessionDescription?      // made while it rings, used only after "Accept"
+                var accepted = false
+                var answering = false
+                var remoteSet = false
+                var iceIn: [RTCIceCandidate] = []
+                var iceOut: [RTCIceCandidate] = []
+                var lastIce = 0
+                var polling = false
+                var began = Date()
+                var linkBegan: Date?
+                var connectedAt: Date?
+                var brokenAt: Date?
+                var muted = false
+                var speaker = false
+                var over = false
+                init(uuid: UUID, id: String, out: Bool) { self.uuid = uuid; self.id = id; self.out = out }
+            }
+
+            private(set) var call: Call?
+            private var timer: Timer?
+            private var tone: AVAudioPlayer?
+            private let controller = CXCallController()
+            private var center: NoowCallCenter { return NoowCallCenter.shared }
+
+            private override init() {
+                super.init()
+                NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
+            }
+
+            /// The page gave this phone's key, so the app can make and take voice calls without it.
+            var ready: Bool { return !((NoowCallStore.load()?["priv"]) ?? "").isEmpty }
+
+            // MARK: encryption, the same as in the page (ECDH P-256, AES-GCM)
+
+            private static func raw(_ text: String) -> Data? {
+                var t = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while t.count % 4 != 0 { t += "=" }
+                return Data(base64Encoded: t)
+            }
+
+            private func key(for pub: String) -> SymmetricKey? {
+                guard let cfg = NoowCallStore.load(), let d = NoowVoice.raw(cfg["priv"] ?? ""), let p = NoowVoice.raw(pub),
+                      let mine = try? P256.KeyAgreement.PrivateKey(rawRepresentation: d),
+                      let their = try? P256.KeyAgreement.PublicKey(x963Representation: p),
+                      let shared = try? mine.sharedSecretFromKeyAgreement(with: their) else { return nil }
+                let bytes: Data = shared.withUnsafeBytes { Data($0) }
+                return SymmetricKey(data: bytes)
+            }
+
+            private func seal(_ object: [String: Any], _ key: SymmetricKey) -> String? {
+                guard let plain = try? JSONSerialization.data(withJSONObject: object), let box = try? AES.GCM.seal(plain, using: key) else { return nil }
+                let nonce: Data = box.nonce.withUnsafeBytes { Data($0) }
+                return "e1:" + nonce.base64EncodedString() + ":" + (box.ciphertext + box.tag).base64EncodedString()
+            }
+
+            private func unseal(_ text: String, _ key: SymmetricKey) -> [String: Any]? {
+                let parts = text.components(separatedBy: ":")
+                guard parts.count == 3, parts[0] == "e1", let iv = Data(base64Encoded: parts[1]), let body = Data(base64Encoded: parts[2]), body.count > 16,
+                      let nonce = try? AES.GCM.Nonce(data: iv),
+                      let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: body.prefix(body.count - 16), tag: body.suffix(16)),
+                      let plain = try? AES.GCM.open(box, using: key) else { return nil }
+                return (try? JSONSerialization.jsonObject(with: plain)) as? [String: Any]
+            }
+
+            /// The key of a person that was seen first is kept by the page. Another key needs the person's "yes" in the app.
+            private func known(_ phone: String, _ pub: String) -> Bool {
+                guard let text = NoowCallStore.load()?["peers"], let data = text.data(using: .utf8),
+                      let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: String], let old = all[phone] else { return true }
+                return old == pub
+            }
+
+            // MARK: the connection
+
+            private func connection(_ c: Call) -> Bool {
+                let cfg = NoowCallStore.load() ?? [:]
+                let conf = RTCConfiguration()
+                conf.sdpSemantics = .unifiedPlan
+                conf.bundlePolicy = .maxBundle
+                conf.rtcpMuxPolicy = .require
+                conf.continualGatheringPolicy = .gatherContinually
+                if cfg["relay"] == "1" { conf.iceTransportPolicy = .relay }
+                var servers: [RTCIceServer] = []
+                if let data = (cfg["ice"] ?? "").data(using: .utf8), let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                    for s in list {
+                        let urls = (s["urls"] as? [String]) ?? ((s["urls"] as? String).map { [$0] } ?? [])
+                        if urls.isEmpty { continue }
+                        servers.append(RTCIceServer(urlStrings: urls, username: s["username"] as? String, credential: s["credential"] as? String))
+                    }
+                }
+                if servers.isEmpty { servers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])] }
+                conf.iceServers = servers
+                let none = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+                let session = RTCAudioSession.sharedInstance()
+                session.useManualAudio = true             // the sound starts only when the iPhone gives it to this call
+                session.isAudioEnabled = false
+                guard let pc = NoowVoice.factory.peerConnection(with: conf, constraints: none, delegate: self) else { return false }
+                let track = NoowVoice.factory.audioTrack(with: NoowVoice.factory.audioSource(with: none), trackId: "noow-voice")
+                _ = pc.add(track, streamIds: ["noow"])
+                c.pc = pc
+                c.track = track
+                return true
+            }
+
+            private func sound() {
+                let conf = RTCAudioSessionConfiguration.webRTC()
+                conf.category = AVAudioSession.Category.playAndRecord.rawValue
+                conf.mode = AVAudioSession.Mode.voiceChat.rawValue        // starts at the ear
+                conf.categoryOptions = [.allowBluetooth]
+                RTCAudioSessionConfiguration.setWebRTC(conf)
+                let session = RTCAudioSession.sharedInstance()
+                session.lockForConfiguration()
+                try? session.setConfiguration(conf)
+                session.unlockForConfiguration()
+            }
+
+            // MARK: a call to somebody
+
+            func start(phone: String, name: String, pub: String) -> String? {
+                if call != nil || !center.ringingId.isEmpty { return "busy" }
+                guard let k = key(for: pub) else { return "key" }
+                let c = Call(uuid: UUID(), id: "", out: true)
+                c.phone = phone; c.name = name; c.key = k; c.accepted = true
+                call = c
+                let action = CXStartCallAction(call: c.uuid, handle: CXHandle(type: .generic, value: name.isEmpty ? phone : name))
+                action.isVideo = false
+                controller.request(CXTransaction(action: action)) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil, self?.call === c { self?.finish(c, "failed", tell: true) } }
+                }
+                tellPage(c)
+                return nil
+            }
+
+            /// CallKit allows the call now.
+            func started(_ action: CXStartCallAction) {
+                guard let c = call, c.uuid == action.callUUID, c.out else { action.fail(); return }
+                sound()
+                action.fulfill()
+                let update = CXCallUpdate()
+                update.localizedCallerName = c.name.isEmpty ? c.phone : c.name
+                update.hasVideo = false
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                center.provider?.reportCall(with: c.uuid, updated: update)
+                center.provider?.reportOutgoingCall(with: c.uuid, startedConnectingAt: nil)
+                guard connection(c), let pc = c.pc else { finish(c, "failed", tell: true); return }
+                pc.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { [weak self] sdp, _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        guard let sdp = sdp else { self.finish(c, "failed", tell: true); return }
+                        pc.setLocalDescription(sdp) { [weak self] error in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                if error != nil { self.finish(c, "failed", tell: true) } else { self.sendOffer(c, sdp) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            private func sendOffer(_ c: Call, _ sdp: RTCSessionDescription) {
+                guard let k = c.key, let text = seal(["type": "offer", "sdp": sdp.sdp], k) else { finish(c, "failed", tell: true); return }
+                center.rpc("noow_chat_call_start", ["p_to": c.phone, "p_video": false, "p_offer": text]) { [weak self] r in
+                    guard let self = self else { return }
+                    let id = (r?["id"] as? String) ?? ""
+                    if self.call !== c || c.over {
+                        if !id.isEmpty { self.center.rpc("noow_chat_call_end", ["p_call": id, "p_state": "ended"]) { _ in } }
+                        return
+                    }
+                    if id.isEmpty {
+                        let body = r?["body"] as? [String: Any]
+                        self.finish(c, (body?["error"] as? String) ?? "offline", tell: false); return
+                    }
+                    c.id = id.lowercased()
+                    c.began = Date()
+                    self.flushIce(c)
+                    self.watch(c)
+                    self.tellPage(c)
+                }
+            }
+
+            // MARK: a call from somebody
+
+            /// Called while it rings. Everything is prepared, but nothing is sent before "Accept" (the caller can not see this phone's address).
+            func prepare(_ uuid: UUID, _ id: String, _ r: [String: Any]) -> Bool {
+                if let c = call { return c.uuid == uuid }
+                guard (r["video"] as? Bool) != true, let phone = r["phone"] as? String, let pub = r["pubkey"] as? String, let offer = r["offer"] as? String,
+                      known(phone, pub), let k = key(for: pub), let sdp = unseal(offer, k)?["sdp"] as? String else { return false }
+                let c = Call(uuid: uuid, id: id, out: false)
+                let names = UserDefaults.standard.dictionary(forKey: "noow.names") as? [String: String] ?? [:]
+                c.phone = phone; c.name = names[phone] ?? (r["name"] as? String) ?? phone; c.key = k
+                guard connection(c), let pc = c.pc else { return false }
+                call = c
+                pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        if error != nil { if c.accepted { self.finish(c, "failed", tell: true) }; return }
+                        c.remoteSet = true
+                        pc.answer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { [weak self] answer, _ in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                guard let answer = answer else { if c.accepted { self.finish(c, "failed", tell: true) }; return }
+                                c.answer = answer
+                                if c.accepted { self.sendAnswer(c) }
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+
+            /// "Accept" on the call screen. False: this call is not prepared here, the page takes it.
+            func accept(_ uuid: UUID) -> Bool {
+                guard let c = call, c.uuid == uuid, !c.out else { return false }
+                c.accepted = true
+                c.linkBegan = Date()
+                sound()
+                if c.answer != nil { sendAnswer(c) }
+                watch(c)
+                tellPage(c)
+                return true
+            }
+
+            private func sendAnswer(_ c: Call) {
+                guard !c.answering, let pc = c.pc, let answer = c.answer, let k = c.key, let text = seal(["type": "answer", "sdp": answer.sdp], k) else { return }
+                c.answering = true
+                pc.setLocalDescription(answer) { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        if error != nil { self.finish(c, "failed", tell: true); return }
+                        self.pushAnswer(c, text, 3)
+                    }
+                }
+            }
+
+            private func pushAnswer(_ c: Call, _ text: String, _ tries: Int) {
+                center.rpc("noow_chat_call_answer", ["p_call": c.id, "p_answer": text]) { [weak self] r in
+                    guard let self = self, self.call === c else { return }
+                    if (r?["ok"] as? Bool) == true { self.flushIce(c); return }
+                    if r == nil, tries > 0 { self.pushAnswer(c, text, tries - 1); return }
+                    self.finish(c, "over", tell: true)
+                }
+            }
+
+            // MARK: addresses, answer and end of the call come from the server
+
+            private var maySendIce: Bool { return call.map { !$0.id.isEmpty && $0.accepted } ?? false }
+
+            private func flushIce(_ c: Call) {
+                guard maySendIce, let k = c.key else { return }
+                let list = c.iceOut
+                c.iceOut = []
+                for i in list {
+                    guard let text = seal(["candidate": i.sdp, "sdpMid": i.sdpMid ?? "0", "sdpMLineIndex": Int(i.sdpMLineIndex)], k) else { continue }
+                    center.rpc("noow_chat_call_ice", ["p_call": c.id, "p_cand": text]) { _ in }
+                }
+            }
+
+            private func watch(_ c: Call) {
+                timer?.invalidate()
+                var beat = 0
+                let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+                    guard let self = self, self.call === c else { return }
+                    beat += 1
+                    if let at = c.brokenAt, Date().timeIntervalSince(at) > 20 { self.finish(c, "lost", tell: true); return }
+                    if c.connectedAt == nil, let at = c.linkBegan, Date().timeIntervalSince(at) > 25 { self.finish(c, "network", tell: true); return }
+                    if c.connectedAt != nil && beat % 4 != 0 { return }
+                    self.poll(c)
+                }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+                poll(c)
+            }
+
+            private func poll(_ c: Call) {
+                if c.polling || c.id.isEmpty { return }
+                c.polling = true
+                center.rpc("noow_chat_call_poll", ["p_call": c.id, "p_after": c.lastIce]) { [weak self] r in
+                    c.polling = false
+                    guard let self = self, self.call === c, let r = r, let k = c.key else { return }
+                    if c.out, !c.remoteSet, let text = r["answer"] as? String, let sdp = self.unseal(text, k)?["sdp"] as? String, let pc = c.pc {
+                        c.remoteSet = true
+                        c.linkBegan = Date()
+                        self.quiet()
+                        self.tellPage(c)
+                        pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                if error != nil { self.finish(c, "failed", tell: true); return }
+                                let wait = c.iceIn
+                                c.iceIn = []
+                                wait.forEach { pc.add($0) { _ in } }
+                            }
+                        }
+                    }
+                    for item in (r["ice"] as? [[String: Any]]) ?? [] {
+                        guard let n = (item["id"] as? NSNumber)?.intValue, n > c.lastIce else { continue }
+                        c.lastIce = n
+                        guard let text = item["c"] as? String, let o = self.unseal(text, k), let sdp = o["candidate"] as? String, !sdp.isEmpty else { continue }
+                        let i = RTCIceCandidate(sdp: sdp, sdpMLineIndex: Int32((o["sdpMLineIndex"] as? NSNumber)?.intValue ?? 0), sdpMid: o["sdpMid"] as? String)
+                        if c.remoteSet, c.pc?.remoteDescription != nil { c.pc?.add(i) { _ in } } else { c.iceIn.append(i) }
+                    }
+                    if let state = r["state"] as? String, ["ended", "rejected", "missed", "busy"].contains(state) { self.finish(c, state, tell: false) }
+                }
+            }
+
+            // MARK: end
+
+            /// The person ended the call (page or call screen).
+            func hangUp(_ uuid: UUID) -> Bool {
+                guard let c = call, c.uuid == uuid else { return false }
+                finish(c, "me", tell: true, callKit: false)
+                return true
+            }
+
+            func endFromPage() {
+                guard let c = call else { return }
+                controller.request(CXTransaction(action: CXEndCallAction(call: c.uuid))) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil, self?.call === c { self?.finish(c, "me", tell: true) } }
+                }
+            }
+
+            /// It stopped ringing without "Accept".
+            func drop(_ uuid: UUID) {
+                guard let c = call, c.uuid == uuid, !c.accepted else { return }
+                c.over = true
+                call = nil
+                c.pc?.close()
+            }
+
+            private func finish(_ c: Call, _ reason: String, tell: Bool, callKit: Bool = true) {
+                if c.over { return }
+                c.over = true
+                timer?.invalidate(); timer = nil
+                quiet()
+                if tell, !c.id.isEmpty { center.rpc("noow_chat_call_end", ["p_call": c.id, "p_state": "ended"]) { _ in } }
+                c.track?.isEnabled = false
+                c.pc?.close()
+                if callKit {
+                    let why: CXCallEndedReason = reason == "missed" ? .unanswered : ["failed", "network", "lost", "offline"].contains(reason) ? .failed : .remoteEnded
+                    center.provider?.reportCall(with: c.uuid, endedAt: nil, reason: why)
+                }
+                RTCAudioSession.sharedInstance().isAudioEnabled = false
+                tellPage(c, reason)
+                if call === c { call = nil }
+                center.voiceOver()
+            }
+
+            // MARK: sound
+
+            func activated(_ session: AVAudioSession) {
+                let s = RTCAudioSession.sharedInstance()
+                s.audioSessionDidActivate(session)
+                s.isAudioEnabled = true
+                guard let c = call else { return }
+                route(c)
+                if c.out && !c.remoteSet { ringBack() }
+            }
+
+            func deactivated(_ session: AVAudioSession) {
+                let s = RTCAudioSession.sharedInstance()
+                s.audioSessionDidDeactivate(session)
+                s.isAudioEnabled = false
+            }
+
+            private func route(_ c: Call) {
+                let s = RTCAudioSession.sharedInstance()
+                s.lockForConfiguration()
+                try? s.overrideOutputAudioPort(c.speaker ? .speaker : .none)
+                s.unlockForConfiguration()
+            }
+
+            func setSpeaker(_ on: Bool) {
+                guard let c = call else { return }
+                c.speaker = on
+                route(c)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if self?.call === c { self?.tellPage(c) } }
+            }
+
+            // the speaker button of the iPhone's own call screen, headphones or a car
+            @objc private func routeChanged() {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.accepted, RTCAudioSession.sharedInstance().isAudioEnabled else { return }
+                    c.speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+                    self.tellPage(c)
+                }
+            }
+
+            func setMuted(_ on: Bool) {
+                guard let c = call else { return }
+                controller.request(CXTransaction(action: CXSetMutedCallAction(call: c.uuid, muted: on))) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil { self?.muted(on) } }
+                }
+            }
+
+            func muted(_ on: Bool) {
+                guard let c = call else { return }
+                c.muted = on
+                c.track?.isEnabled = !on
+                tellPage(c)
+            }
+
+            /// "Tuut ... tuut" for the caller, at the ear.
+            private func ringBack() {
+                if tone != nil { return }
+                let rate = 16000, n = rate * 4
+                var pcm = Data(capacity: n * 2)
+                for i in 0..<n {
+                    let t = Double(i) / Double(rate)
+                    let edge = min(1, min(t, max(0, 1 - t)) * 100)
+                    let v = Int16(t < 1 ? sin(2 * Double.pi * 425 * t) * 7000 * edge : 0)
+                    withUnsafeBytes(of: v.littleEndian) { pcm.append(contentsOf: $0) }
+                }
+                var wav = Data()
+                func word(_ s: String) { wav.append(contentsOf: Array(s.utf8)) }
+                func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { wav.append(contentsOf: $0) } }
+                func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { wav.append(contentsOf: $0) } }
+                word("RIFF"); u32(36 + pcm.count); word("WAVEfmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+                word("data"); u32(pcm.count)
+                wav.append(pcm)
+                tone = try? AVAudioPlayer(data: wav)
+                tone?.numberOfLoops = -1
+                tone?.play()
+            }
+
+            private func quiet() { tone?.stop(); tone = nil }
+
+            // MARK: what the page shows
+
+            func info(_ c: Call, _ reason: String = "") -> [String: Any] {
+                let state = c.over ? "ended" : c.connectedAt != nil ? "connected" : c.out && !c.remoteSet ? (c.id.isEmpty ? "calling" : "ringing") : "connecting"
+                return ["id": c.id, "uuid": c.uuid.uuidString.lowercased(), "phone": c.phone, "name": c.name, "out": c.out, "state": state, "reason": reason, "muted": c.muted, "speaker": c.speaker,
+                        "startAt": (c.connectedAt?.timeIntervalSince1970 ?? 0) * 1000,
+                        "outputs": AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }]
+            }
+
+            var current: [String: Any] {
+                guard let c = call, c.accepted else { return [:] }
+                return info(c)
+            }
+
+            private func tellPage(_ c: Call, _ reason: String = "") {
+                if !c.accepted { return }
+                center.plugin?.send("voice", info(c, reason))
+            }
+
+            // MARK: WebRTC tells (on its own thread)
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.pc === peerConnection else { return }
+                    c.iceOut.append(candidate)
+                    self.flushIce(c)
+                }
+            }
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.pc === peerConnection else { return }
+                    switch newState {
+                    case .connected:
+                        c.brokenAt = nil
+                        if c.connectedAt == nil {
+                            c.connectedAt = Date()
+                            self.quiet()
+                            if c.out { self.center.provider?.reportOutgoingCall(with: c.uuid, connectedAt: nil) }
+                            self.center.voiceConnected()
+                            self.route(c)
+                        }
+                        self.tellPage(c)
+                    case .disconnected:
+                        if c.brokenAt == nil { c.brokenAt = Date() }
+                    case .failed:
+                        self.finish(c, c.connectedAt == nil ? "network" : "lost", tell: true)
+                    default:
+                        break
+                    }
+                }
+            }
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+            func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+        }
+        NOOWFILE
         cat > noow-call/ios/Sources/NoowCallPlugin/NoowCallPlugin.swift <<'NOOWFILE'
         import Foundation
         import AVFoundation
@@ -1010,7 +1567,11 @@ workflows:
                 CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
                 CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
                 CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
-                CAPPluginMethod(name: "setRoute", returnType: CAPPluginReturnPromise)
+                CAPPluginMethod(name: "setRoute", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceCall", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceEnd", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceMute", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceSpeaker", returnType: CAPPluginReturnPromise)
             ]
 
             override public func load() {
@@ -1027,7 +1588,7 @@ workflows:
 
             @objc func configure(_ call: CAPPluginCall) {
                 var v: [String: String] = [:]
-                for k in ["base", "key", "device", "secret"] { v[k] = call.getString(k) ?? "" }
+                for k in ["base", "key", "device", "secret", "priv", "peers", "ice", "relay"] { v[k] = call.getString(k) ?? "" }
                 NoowCallStore.save(v)
                 if let names = call.getObject("names") {
                     var clean: [String: String] = [:]
@@ -1054,6 +1615,7 @@ workflows:
                         "token": NoowCallCenter.shared.token,
                         "category": s.category.rawValue,
                         "mode": s.mode.rawValue,
+                        "voice": NoowVoice.shared.current,
                         "outputs": s.currentRoute.outputs.map { $0.portType.rawValue }
                     ])
                 }
@@ -1062,6 +1624,33 @@ workflows:
             @objc func close(_ call: CAPPluginCall) {
                 let id = call.getString("id") ?? "", answered = call.getBool("answered") ?? false
                 DispatchQueue.main.async { NoowCallCenter.shared.close(id, answered: answered) { call.resolve() } }
+            }
+
+            // MARK: voice calls made by the app itself
+
+            @objc func voiceCall(_ call: CAPPluginCall) {
+                let phone = call.getString("phone") ?? "", name = call.getString("name") ?? "", pub = call.getString("pub") ?? ""
+                AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                    DispatchQueue.main.async {
+                        if !ok { call.resolve(["ok": false, "why": "microphone"]); return }
+                        let why = NoowVoice.shared.start(phone: phone, name: name, pub: pub)
+                        call.resolve(["ok": why == nil, "why": why ?? ""])
+                    }
+                }
+            }
+
+            @objc func voiceEnd(_ call: CAPPluginCall) {
+                DispatchQueue.main.async { NoowVoice.shared.endFromPage(); call.resolve() }
+            }
+
+            @objc func voiceMute(_ call: CAPPluginCall) {
+                let on = call.getBool("on") ?? false
+                DispatchQueue.main.async { NoowVoice.shared.setMuted(on); call.resolve() }
+            }
+
+            @objc func voiceSpeaker(_ call: CAPPluginCall) {
+                let on = call.getBool("on") ?? false
+                DispatchQueue.main.async { NoowVoice.shared.setSpeaker(on); call.resolve() }
             }
 
             // signed out: this phone must not ring any more
@@ -1163,22 +1752,8 @@ workflows:
         check() { ( cd ios/App; if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
           xcodebuild $SRC -scheme App -resolvePackageDependencies 2>&1 | tee $RUNNER_TEMP/packages.log ) }
         check || check || {
-          echo "## ⚠️ Packages did not match – trying without the Keychain part" >> $GITHUB_STEP_SUMMARY
-          npm uninstall @aparajita/capacitor-secure-storage || true; rm -f $RUNNER_TEMP/with-keychain; npx cap sync ios
-          check
-        } || {
-          echo "## ⚠️ Packages did not match – trying without the call screen" >> $GITHUB_STEP_SUMMARY
-          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
-          npm uninstall noow-call || true; rm -f $RUNNER_TEMP/with-call; npx cap sync ios
-          check
-        } || {
-          echo "## ⚠️ Packages did not match – trying without contacts" >> $GITHUB_STEP_SUMMARY
-          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
-          npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios
-          check
-        } || {
-          echo "## ❌ Stopped: the packages do not match" >> $GITHUB_STEP_SUMMARY
-          grep -A8 "resolve package" $RUNNER_TEMP/packages.log | head -20 | fold -w 90 >> $GITHUB_STEP_SUMMARY
+          echo "## ❌ Stopped: the packages do not match. Send this text to Claude:" >> $GITHUB_STEP_SUMMARY
+          grep -iE -A8 "resolve package|error:" $RUNNER_TEMP/packages.log | head -25 | tee -a $GITHUB_STEP_SUMMARY
           exit 1
         }
     - name: Permissions text (Info.plist)
@@ -1257,6 +1832,9 @@ workflows:
           echo "## ❌ Stopped: the push notifications part is missing" >> $GITHUB_STEP_SUMMARY
           exit 1
         fi
+        # Never send an app that lost a part: without the call part phones do not ring.
+        [ -f $RUNNER_TEMP/with-call ] || { echo "## ❌ Stopped: the call part is missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        for part in with-keychain with-contacts; do [ -f $RUNNER_TEMP/$part ] || echo "## ⚠️ Missing: $part" | tee -a $GITHUB_STEP_SUMMARY; done
         # 1. Build without a signature (Xcode refuses an ad-hoc signature together with push).
         archive() {
           ( cd ios/App
@@ -1271,14 +1849,9 @@ workflows:
         }
         if archive; then
           echo "Built."
-        elif [ -f $RUNNER_TEMP/with-call ] && { echo "## ⚠️ The call screen did not build. Send this text to Claude:" >> $GITHUB_STEP_SUMMARY; grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true; rm -f $RUNNER_TEMP/with-call; npm uninstall noow-call || true; } && npx cap sync ios && archive; then
-          echo "## ⚠️ Built without the call screen" >> $GITHUB_STEP_SUMMARY
-        elif [ -f $RUNNER_TEMP/with-keychain ] && (npm uninstall @aparajita/capacitor-secure-storage || true) && npx cap sync ios && archive; then
-          echo "## ⚠️ Built without the Keychain part" >> $GITHUB_STEP_SUMMARY
-        elif [ -f $RUNNER_TEMP/with-contacts ] && (npm uninstall @capacitor-community/contacts || true) && npx cap sync ios && archive; then
-          echo "## ⚠️ Built without the Contacts part" >> $GITHUB_STEP_SUMMARY
         else
           echo "## ❌ The build failed" >> $GITHUB_STEP_SUMMARY
+          echo "===== ERRORS: send this to Claude ====="; grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -40 || true
           grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
           exit 1
         fi
@@ -1321,7 +1894,7 @@ workflows:
         fi
         echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
         IPAAPP=$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)
-        if [ -f $RUNNER_TEMP/with-call ] && grep -q NoowCallPlugin "$IPAAPP/capacitor.config.json"; then echo "## ✅ Call screen inside, sounds: $(ls "$IPAAPP" | grep -c '^noow-.*wav')" >> $GITHUB_STEP_SUMMARY; fi
+        if [ -f $RUNNER_TEMP/with-call ] && grep -q NoowCallPlugin "$IPAAPP/capacitor.config.json"; then ls "$IPAAPP/Frameworks" | grep -q WebRTC && echo "## ✅ Voice calls inside" >> $GITHUB_STEP_SUMMARY || { echo "## ❌ Stopped: WebRTC is not inside the app"; exit 1; }; echo "## ✅ Call screen inside, sounds: $(ls "$IPAAPP" | grep -c '^noow-.*wav')" >> $GITHUB_STEP_SUMMARY; fi
         # 4. Upload.
         if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
           echo "## ❌ The upload failed" >> $GITHUB_STEP_SUMMARY
