@@ -559,7 +559,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var roadManifests: [String: (cell: Double, has: Set<String>)] = [:]
     private let roadBases = ["https://raw.githubusercontent.com/speedeye-app/speed-eye/main/osm/",
                              "https://raw.githubusercontent.com/speedeye-app/noow-maps/main/osm/"]
-    private func validMargin(_ v: Double?) -> Double? { guard let v = v, [5.0, 10.0, 15.0, 25.0].contains(v) else { return nil }; return v }
+    private func validMargin(_ v: Double?) -> Double? { guard let v = v, [5.0, 10.0, 15.0, 20.0, 25.0].contains(v) else { return nil }; return v }
     private var alertMeters: Double = 3000
     private var overSince: Date?
     private var belowSince: Date?
@@ -1345,7 +1345,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         belowSince = nil
         guard kmh >= limit + speedMargin else { overSince = nil; return }
         if overSince == nil { overSince = now }
-        guard !speedEpisodePlayed, now.timeIntervalSince(overSince!) >= 2, mayPlay, !busy, mode != "off" else { return }
+        guard !speedEpisodePlayed, now.timeIntervalSince(overSince!) >= 1, mayPlay, !busy, mode != "off" else { return }
         speedEpisodePlayed = true
         if mode == "vibrate" { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate); return }
         startAlert(fixed:false,count:1,text:"",asset:"speed-warning",completion:{ _ in })
@@ -1361,9 +1361,27 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             self.webLimit = shownLimit.isFinite && shownLimit > 0 && shownLimit <= 200 ? Int(shownLimit) : 0
             self.webLimitAt = Date()
             if !on && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
-            self.observeSpeed(kmh:self.num(call.options["kmh"]) ?? -1,limit:self.num(call.options["limit"]) ?? 0,
+            // v296: when the phone page has no limit, use the same road copy / TomTom answer as CarPlay,
+            // so the phone shows the same sign as the car screen and the alarm uses it too.
+            let kmh = self.num(call.options["kmh"]) ?? -1
+            var alarmLimit = self.webLimit > 0 ? Double(self.webLimit) : 0
+            var fallback: Int? = nil
+            if self.webLimit == 0, let lat = self.num(call.options["lat"]), let lon = self.num(call.options["lon"]),
+               lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 {
+                let acc = self.num(call.options["acc"]) ?? 20, course = self.num(call.options["course"]) ?? -1
+                let loc = CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: 0,
+                                     horizontalAccuracy: acc.isFinite && acc >= 0 ? acc : 20, verticalAccuracy: -1,
+                                     course: course.isFinite && course >= 0 ? course : -1,
+                                     speed: kmh.isFinite && kmh >= 0 ? kmh / 3.6 : -1, timestamp: Date())
+                self.ensureNativeRoads(loc)
+                fallback = (Date().timeIntervalSince(self.waysAt) < 1800 ? self.limitHere(loc) : nil) ?? self.tomTomLimit(loc)
+                if let f = fallback { alarmLimit = Double(f) }
+            }
+            self.observeSpeed(kmh:kmh,limit:alarmLimit,
                               enabled:on && (!self.watchOn || self.tripCanAlert),mode:call.getString("sound") ?? "voice")
-            call.resolve(["ok":true])
+            var out: [String: Any] = ["ok":true]
+            if let f = fallback { out["limit"] = f }
+            call.resolve(out)
         }
     }
     private var lastAudioAttempt: [String: Date] = [:]
@@ -1436,7 +1454,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         // Only confirmed mapped limits, no voice and no repeated interval alarm.
         if !phoneForeground && (speedOn || carPlayConnected) { ensureNativeRoads(loc) }
-        let limit = (Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil) ?? tomTomLimit(loc)
+        // v296: with CarPlay the alarm uses exactly the limit shown on the car screen
+        let limit = carPlayConnected ? carPlayLimit(at: loc) : ((Date().timeIntervalSince(waysAt) < 1800 ? limitHere(loc) : nil) ?? tomTomLimit(loc))
         observeSpeed(kmh:loc.speed >= 0 ? loc.speed*3.6 : -1,limit:Double(limit ?? 0),enabled:speedOn,mode:soundMode)
     }
     public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
