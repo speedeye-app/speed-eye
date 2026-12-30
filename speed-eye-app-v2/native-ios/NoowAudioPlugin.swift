@@ -129,6 +129,9 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var lastReportRequest = Date.distantPast
     private var lastReportSuccess = Date.distantPast
     private var blockedIds = Set<String>()
+    // v306: your own reports (from the phone or this car screen): shown on the CarPlay map, never warned or asked about
+    private var ownIds = Set<String>()
+    private var carPlayOwnPoints: [NoowPoint] = []
     private var watcherGeneration = 0
     private let reportURL = URL(string: "https://ajkrpwnvceemlnsltsbo.supabase.co/rest/v1/rpc/rk_get_reports_near")!
     private var storedCar: String? { UserDefaults.standard.string(forKey: carKey) }
@@ -186,8 +189,34 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                     if let b = obj["body"] as? [String: Any], let e = b["error"] as? String, !e.isEmpty { message = e }
                 }
             }
-            DispatchQueue.main.async { completion(ok, ok ? "Thanks, reported." : message) }
+            DispatchQueue.main.async {
+                if ok {
+                    var id = "cp-" + UUID().uuidString.lowercased()
+                    if let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let b = (obj["body"] as? [String: Any]) ?? obj
+                        if let v = b["id"] as? String, !v.isEmpty { id = v }
+                    }
+                    let title = kind == "crash" ? "Crash" : "Police"
+                    self.ownIds.insert(id); self.blockedIds.insert(id)
+                    self.carPlayOwnPoints.append(NoowPoint(id: id, lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, fixed: false, limit: 0,
+                        say: "Caution, " + title.lowercased() + " ahead", title: title, expires: Date().timeIntervalSince1970 * 1000 + 3_600_000,
+                        heading: heading, local: false, kind: kind))
+                }
+                completion(ok, ok ? "Thanks, reported." : message)
+            }
         }.resume()
+    }
+    // v306: "Still there?" from the car screen: Yes keeps the report for the others, No removes it (same server functions as the phone)
+    func carPlayIsOwn(_ id: String) -> Bool { ownIds.contains(id) || blockedIds.contains(id) }
+    func carPlayVote(id: String, stillThere: Bool, at loc: CLLocation) {
+        let lat = loc.coordinate.latitude, lon = loc.coordinate.longitude
+        if stillThere {
+            carPlayRPC("rk_confirm_report", ["p_id": id, "p_device": carPlayDeviceId(), "p_lat": lat, "p_lon": lon]) { _ in }
+        } else {
+            blockedIds.insert(id)
+            points.removeAll { $0.id == id }
+            carPlayRPC("rk_dismiss_report_v2", ["p_id": id, "p_lat": lat, "p_lon": lon, "p_device": carPlayDeviceId()]) { _ in }
+        }
     }
     // v293: reads public lists (parkings, deals) for the car screen
     func carPlayRPC(_ name: String, _ body: [String: Any], completion: @escaping (Any?) -> Void) {
@@ -400,10 +429,13 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     func carPlayPoints(near loc: CLLocation) -> [NoowPoint] {
         let now = Date().timeIntervalSince1970 * 1000
         var seen = Set<String>()
+        // v306: with the phone app in the background the car screen still gets new reports (every 30 s)
+        if carPlayConnected && !phoneForeground { refreshCommunity(loc) }
+        carPlayOwnPoints = carPlayOwnPoints.filter { own in (own.expires ?? 0) > now && !points.contains(where: { q in q.id == own.id }) }
         let webFixedNearby = points.contains { $0.fixed && loc.distance(from: CLLocation(latitude:$0.lat,longitude:$0.lon)) < 15_000 }
-        let carPlayCandidates = webFixedNearby ? points : points + nearbyBundledCameras(loc)
+        let carPlayCandidates = (webFixedNearby ? points : points + nearbyBundledCameras(loc)) + carPlayOwnPoints
         let nearby = carPlayCandidates.compactMap { p -> (NoowPoint, Double)? in
-            guard !blockedIds.contains(p.id), p.fixed || (p.expires ?? 0) > now,
+            guard !blockedIds.contains(p.id) || ownIds.contains(p.id), p.fixed || (p.expires ?? 0) > now,
                   seen.insert(p.id).inserted else { return nil }
             let d = loc.distance(from: CLLocation(latitude:p.lat,longitude:p.lon))
             return d <= 5_000 ? (p,d) : nil
@@ -936,6 +968,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let meters = num(call.options["alertM"]) ?? 3000
         let suppliedKey = call.getString("reportKey") ?? ""
         let blocked = Set((call.options["blockedIds"] as? [String]) ?? [])
+        var ownFromWeb = Set<String>()
         var pts: [NoowPoint] = []
         if let raw = call.options["points"] as? [Any] {
             for case let o as [String: Any] in raw {
@@ -949,6 +982,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 pts.append(NoowPoint(id: id, lat: lat, lon: lon, fixed: fixed,
                     limit: limit, say: (o["say"] as? String) ?? "", title: (o["title"] as? String) ?? "Camera",
                     expires: expires, heading: num(o["heading"]), local: (o["local"] as? Bool) ?? false, kind: (o["kind"] as? String) ?? (fixed ? "fixed" : "hazard")))
+                if (o["own"] as? Bool) == true { ownFromWeb.insert(id) }
             }
         }
         var ws: [NoowWay] = []
@@ -979,6 +1013,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             self.lastFlowRequest = max(self.lastFlowRequest, min(Date(),webFlowAt))
             self.lastIncidentRequest = max(self.lastIncidentRequest, min(Date(),webIncAt))
             self.blockedIds = blocked
+            self.ownIds = self.ownIds.union(ownFromWeb)
             self.reportKey = self.isPublicKey(suppliedKey) ? suppliedKey : ""
             self.ways = ws
             self.nativeRoadsBox = nil
@@ -1086,7 +1121,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         return obj["role"] as? String == "anon"
     }
     private func refreshCommunity(_ loc: CLLocation) {
-        guard watchOn, !reportKey.isEmpty, !reportBusy, Date().timeIntervalSince(lastReportRequest) >= 30 else { return }
+        guard watchOn || carPlayConnected, !reportKey.isEmpty, !reportBusy, Date().timeIntervalSince(lastReportRequest) >= 30 else { return }
         lastReportRequest = Date()
         reportBusy = true
         let generation = watcherGeneration
@@ -1102,7 +1137,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             DispatchQueue.main.async {
                 guard let self = self, self.watcherGeneration == generation else { return }
                 self.reportBusy = false
-                guard self.watchOn, !self.phoneForeground,
+                guard self.watchOn || self.carPlayConnected, !self.phoneForeground,
                     let res = response as? HTTPURLResponse else { return }
                 if res.statusCode == 423 { self.stopWatch(); return }
                 guard res.statusCode == 200,
@@ -1113,7 +1148,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 let now = Date().timeIntervalSince1970 * 1000
                 var fresh: [NoowPoint] = []
                 for row in rows.prefix(2000) {
-                    guard let id = row["id"] as? String, !self.blockedIds.contains(id),
+                    guard let id = row["id"] as? String, !self.blockedIds.contains(id) || self.ownIds.contains(id),
                         let la = self.num(row["lat"]), let lo = self.num(row["lon"]), abs(la) <= 90, abs(lo) <= 180,
                         let expires = self.num(row["expires"]), expires > now else { continue }
                     let k = row["kind"] as? String ?? "radar"

@@ -35,7 +35,10 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     private var routeLength: Double = 0
     // v264: own camera so the map is 3D, turns with the car and zooms with the buttons
     private var is3D = true
-    private var following = true
+    // v306: when the map does not follow the car (route overview), the 2D/3D button becomes a "back to my car" button
+    private var following = true { didSet { if oldValue != following { updateTopButtons() } } }
+    private var askedStill = Set<String>()
+    private var stillClosest: [String: Double] = [:]
     private var camDistance: Double = 650
     // v293: some cars block the keyboard while driving; an open keyboard is closed by itself
     private var session: CPSessionConfiguration?
@@ -199,7 +202,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         } else {
             first = CPBarButton(image: NoowCarPlaySceneDelegate.topImage("xmark")) { [weak self] _ in self?.clearRoute(cancel: true) }
         }
-        let view = CPBarButton(image: NoowCarPlaySceneDelegate.topImage(is3D ? "view.2d" : "view.3d")) { [weak self] _ in
+        let view = CPBarButton(image: NoowCarPlaySceneDelegate.topImage(!following ? "location.fill" : (is3D ? "view.2d" : "view.3d"))) { [weak self] _ in
             guard let self = self else { return }
             if self.following { self.is3D.toggle() }
             self.following = true
@@ -837,6 +840,42 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
                 marker.title = point.title
                 markers[point.id] = marker; mapView.addAnnotation(marker)
             }
+        }
+        askStillThere(fix, points)
+    }
+
+    // v306: "Police still here?" on the car screen when you pass a report of another driver (once per report).
+    // Yes keeps it for the others, No removes it. Your own reports are never asked about. Goes away by itself after 10 s.
+    private func askStillThere(_ fix: CLLocation, _ points: [NoowPoint]) {
+        guard let controller = controller, controller.presentedTemplate == nil else { return }
+        var best: NoowPoint? = nil
+        var bestD = Double.greatestFiniteMagnitude
+        for p in points where !p.fixed && !p.local && (p.kind == "radar" || p.kind == "police" || p.kind == "crash") {
+            if askedStill.contains(p.id) || NoowAudioPlugin.shared.carPlayIsOwn(p.id) { continue }
+            let d = fix.distance(from: CLLocation(latitude: p.lat, longitude: p.lon))
+            if d > 600 { stillClosest[p.id] = nil; continue }
+            let c = min(stillClosest[p.id] ?? d, d)
+            stillClosest[p.id] = c
+            let atSpot = d <= 60 || (c <= 150 && d > c + 25)
+            if atSpot && d < bestD { best = p; bestD = d }
+        }
+        guard let pick = best else { return }
+        askedStill.insert(pick.id)
+        let question = pick.kind == "crash" ? "Crash still here?" : "Police still here?"
+        let yes = CPAlertAction(title: "Yes", style: .default) { [weak self] _ in
+            NoowAudioPlugin.shared.carPlayVote(id: pick.id, stillThere: true, at: fix)
+            self?.controller?.dismissTemplate(animated: true) { _, _ in }
+        }
+        let no = CPAlertAction(title: "No", style: .destructive) { [weak self] _ in
+            NoowAudioPlugin.shared.carPlayVote(id: pick.id, stillThere: false, at: fix)
+            if let self = self, let marker = self.markers.removeValue(forKey: pick.id) { self.map?.removeAnnotation(marker) }
+            self?.controller?.dismissTemplate(animated: true) { _, _ in }
+        }
+        let box = CPAlertTemplate(titleVariants: [question], actions: [yes, no])
+        controller.presentTemplate(box, animated: true) { _, _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak box] in
+            guard let self = self, let box = box, self.controller?.presentedTemplate === box else { return }
+            self.controller?.dismissTemplate(animated: true) { _, _ in }
         }
     }
 
