@@ -1,0 +1,12 @@
+{
+  "appId": "com.speedeye.chat",
+  "appName": "NooW Chat",
+  "webDir": "www",
+  "ios": {
+    "backgroundColor": "#0f121a",
+    "contentInset": "never"
+  },
+  "android": {
+    "backgroundColor": "#0f121a"
+  }
+}

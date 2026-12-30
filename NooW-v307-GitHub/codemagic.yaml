@@ -1,0 +1,1938 @@
+# NooW: build the iPhone app on Codemagic and send it to TestFlight (same steps as .github/workflows/ios.yml)
+workflows:
+  noow-ios:
+    name: NooW iPhone (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      groups:
+      - noow_apple
+      node: '22'
+      xcode: latest
+      vars:
+        # Opt in only after Apple grants the navigation entitlement.
+        NOOW_CARPLAY_ENABLED: "1"
+        TEAM_ID: XA2N5XMGHS
+        RUNNER_TEMP: /tmp/noow
+        GITHUB_STEP_SUMMARY: /tmp/noow/summary.md
+    scripts:
+    - name: Prepare
+      script: |
+        set -eo pipefail
+        mkdir -p "$RUNNER_TEMP"
+        : > "$GITHUB_STEP_SUMMARY"
+        echo "Mac: $(sw_vers -productVersion)  Xcode: $(xcodebuild -version | head -1)"
+    - name: Apple key - verify before compiling
+      script: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PYKEY'
+        import os, re, uuid, base64
+        from pathlib import Path
+        def clean(value):
+            return value.strip().strip('"').strip("'").strip()
+        kid = clean(os.environ.get("ASC_KEY_ID", ""))
+        issuer = clean(os.environ.get("ASC_ISSUER_ID", ""))
+        if not re.fullmatch(r"[A-Z0-9]{10}", kid):
+            raise SystemExit("Invalid ASC_KEY_ID: expected a 10-character Apple key ID.")
+        try:
+            issuer = str(uuid.UUID(issuer))
+        except ValueError:
+            raise SystemExit("Invalid ASC_ISSUER_ID: expected a team Issuer ID (UUID), not the Team ID.")
+        raw = clean(os.environ.get("ASC_KEY_P8", "")).replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r", "")
+        raw = raw.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
+        body = "".join(raw.split())
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            if len(decoded) < 80:
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Invalid ASC_KEY_P8: expected the original Apple .p8 private key text.")
+        path = Path.home() / ".appstoreconnect" / "private_keys" / ("AuthKey_" + kid + ".p8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----\n")
+        path.chmod(0o600)
+        with open(os.environ["CM_ENV"], "a") as envfile:
+            envfile.write(f"ASC_KEY_ID={kid}\nASC_ISSUER_ID={issuer}\n")
+        with open(Path(os.environ["RUNNER_TEMP"]) / "apple-key-path", "w") as out:
+            out.write(str(path))
+        print("Apple key IDs and PEM format validated.")
+        PYKEY
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        openssl pkey -in "$KEY_FILE" -noout
+        # The cleaned values from CM_ENV become available in the NEXT script.
+    - name: Apple API - verify access to NooW
+      script: |
+        set -euo pipefail
+        umask 077
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        export APP_STORE_CONNECT_KEY_IDENTIFIER="$ASC_KEY_ID"
+        export APP_STORE_CONNECT_ISSUER_ID="$ASC_ISSUER_ID"
+        export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$KEY_FILE")"
+        # Fail here, not after a lengthy Xcode archive. Never print the private key.
+        app-store-connect apps list --bundle-id-identifier com.speedeye.app --json > "$RUNNER_TEMP/noow-app.json"
+        python3 - <<'PYAPP'
+        import json, os
+        from pathlib import Path
+        result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "noow-app.json").read_text())
+        def matches(value):
+            if isinstance(value, dict):
+                return any(matches(v) for v in value.values())
+            if isinstance(value, list):
+                return any(matches(v) for v in value)
+            return isinstance(value, str) and value == "com.speedeye.app"
+        if not matches(result):
+            raise SystemExit("Apple API did not return com.speedeye.app. Verify the key belongs to the correct team and has app access.")
+        print("Apple API OK - com.speedeye.app is accessible.")
+        PYAPP
+    - name: Newest files
+      script: |
+        set -eo pipefail
+        if [ -d speed-eye-app-v2 ]; then
+          cp -r speed-eye-app-v2/resources/. resources/
+          cp speed-eye-app-v2/capacitor.config.json .
+        fi
+    - name: Newest Xcode
+      script: |
+        set -eo pipefail
+        xcodebuild -version
+        xcodebuild -showsdks | grep -i ios || true
+    - name: Install packages
+      script: |-
+        set -eo pipefail
+        npm install
+    - name: Share and save plugins (for drive videos)
+      script: |-
+        set -eo pipefail
+        npm install @capacitor/share @capacitor/filesystem || echo "share plugins could not be installed"
+    - name: Create the iOS project
+      script: |-
+        set -eo pipefail
+        npx cap add ios
+    - name: Icons and splash
+      script: |-
+        set -eo pipefail
+        npx capacitor-assets generate --ios --iconBackgroundColor '#07070a' --splashBackgroundColor '#07070a' || echo "icons skipped"
+    - name: Sync
+      script: |-
+        set -eo pipefail
+        npx cap sync ios
+    - name: Permissions text (Info.plist)
+      script: |
+        set -eo pipefail
+        P=ios/App/App/Info.plist
+        B=/usr/libexec/PlistBuddy
+        $B -c "Delete :CFBundleDisplayName" $P || true
+        $B -c "Add :CFBundleDisplayName string NooW" $P
+        $B -c "Add :NSLocationWhenInUseUsageDescription string NooW uses your location to warn you about speed cameras, police checks and accidents on the road ahead." $P
+        $B -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string Allow Always so NooW can keep warning you about speed cameras while the screen is off or you use another app, such as music or maps." $P
+        $B -c "Add :NSLocationAlwaysUsageDescription string Allow Always so NooW can keep warning you about speed cameras while the screen is off." $P
+        $B -c "Add :UIBackgroundModes array" $P || true
+        $B -c "Add :UIBackgroundModes:0 string location" $P
+        $B -c "Add :UIBackgroundModes:1 string audio" $P
+        $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+        $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
+        # v306: "Take Photo" (deals, profile photo) crashed the app: iOS closes an app that opens the camera without this text
+        $B -c "Delete :NSCameraUsageDescription" $P || true
+        $B -c "Add :NSCameraUsageDescription string NooW uses the camera only when you choose Take Photo for a deal or your profile picture." $P
+        $B -c "Delete :NSPhotoLibraryUsageDescription" $P || true
+        $B -c "Add :NSPhotoLibraryUsageDescription string NooW uses the photo you choose for a deal or your profile picture." $P
+        $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
+        $B -c "Delete :NSMicrophoneUsageDescription" $P || true
+        # v286: Chat is its own app now; the radar app does not use the microphone, so no microphone permission
+        $B -c "Add :UIRequiresFullScreen bool true" $P || true
+        plutil -lint $P
+        cat $P
+    - name: Install NooW Smart Audio (required)
+      script: |
+        set -eo pipefail
+        set -e
+        cp speed-eye-app-v2/native-ios/NoowAudioPlugin.swift ios/App/App/
+        ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
+        ruby - <<'RUBY'
+        require 'xcodeproj'
+        project = Xcodeproj::Project.open('ios/App/App.xcodeproj')
+        app = project.targets.find { |target| target.name == 'App' } or abort('App target not found')
+        group = project.main_group.children.find { |g| g.respond_to?(:path) && g.path == 'App' } or abort('App group not found')
+        app.add_file_references([group.new_reference('NoowAudioPlugin.swift')])
+        project.save
+        RUBY
+        python3 speed-eye-app-v2/native-ios/install-native-controller.py ios/App/App/Base.lproj/Main.storyboard NoowAudioViewController
+        grep -q NoowAudioViewController ios/App/App/Base.lproj/Main.storyboard
+        # Install a single early native watcher for significant-location relaunch.
+        python3 speed-eye-app-v2/native-ios/install-recovery.py ios/App/App
+        grep -q "NoowAudioPlugin.bootstrap()" ios/App/App/AppDelegate.swift
+        bash speed-eye-app-v2/native-ios/native-trip-tests.sh speed-eye-app-v2
+        mkdir -p ios/App/App/public/data
+        if [ ! -s ios/App/App/public/data/fixed-europe.json ]; then
+          cp speed-eye-app-v2/native-ios/fixed-europe.json ios/App/App/public/data/
+        fi
+        test -s ios/App/App/public/data/fixed-europe.json
+        bash speed-eye-app-v2/native-ios/install-carplay.sh speed-eye-app-v2 ios/App/App
+    - name: Live Activity (lock screen and Dynamic Island)
+      script: |
+        set -o pipefail
+        (
+        set -e
+        set -e
+        cp -R ios $RUNNER_TEMP/ios-plain
+        mkdir -p ios/App/SpeedEyeWidget
+        cat > ios/App/App/SpeedEyeAttributes.swift <<'SEFILE'
+        import Foundation
+        #if canImport(ActivityKit)
+        import ActivityKit
+
+        @available(iOS 16.1, *)
+        struct SpeedEyeAttributes: ActivityAttributes {
+            public struct ContentState: Codable, Hashable {
+                var title: String
+                var distance: String
+                var limit: Int
+                var speed: Int
+                var level: Int
+            }
+            var name: String
+        }
+        #endif
+        SEFILE
+        cat > ios/App/App/LiveActivityPlugin.swift <<'SEFILE'
+        import Foundation
+        import Capacitor
+        #if canImport(ActivityKit)
+        import ActivityKit
+        #endif
+
+        @objc(LiveActivityPlugin)
+        public class LiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
+            public let identifier = "LiveActivityPlugin"
+            public let jsName = "LiveActivity"
+            public let pluginMethods: [CAPPluginMethod] = [
+                CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "end", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "available", returnType: CAPPluginReturnPromise)
+            ]
+
+            @objc func available(_ call: CAPPluginCall) {
+                if #available(iOS 16.2, *) {
+                    call.resolve(["value": ActivityAuthorizationInfo().areActivitiesEnabled])
+                } else {
+                    call.resolve(["value": false])
+                }
+            }
+
+            @objc func start(_ call: CAPPluginCall) {
+                if #available(iOS 16.2, *) {
+                    let st = SpeedEyeAttributes.ContentState(
+                        title: call.getString("title") ?? "NooW is active",
+                        distance: call.getString("distance") ?? "",
+                        limit: call.getInt("limit") ?? 0,
+                        speed: call.getInt("speed") ?? 0,
+                        level: call.getInt("level") ?? 0)
+                    Task {
+                        for old in Activity<SpeedEyeAttributes>.activities {
+                            await old.end(nil, dismissalPolicy: .immediate)
+                        }
+                        do {
+                            _ = try Activity.request(attributes: SpeedEyeAttributes(name: "NooW"),
+                                                     content: ActivityContent(state: st, staleDate: nil),
+                                                     pushType: nil)
+                            call.resolve(["ok": true])
+                        } catch {
+                            call.resolve(["ok": false, "error": error.localizedDescription])
+                        }
+                    }
+                } else {
+                    call.resolve(["ok": false])
+                }
+            }
+
+            @objc func update(_ call: CAPPluginCall) {
+                if #available(iOS 16.2, *) {
+                    let st = SpeedEyeAttributes.ContentState(
+                        title: call.getString("title") ?? "NooW is active",
+                        distance: call.getString("distance") ?? "",
+                        limit: call.getInt("limit") ?? 0,
+                        speed: call.getInt("speed") ?? 0,
+                        level: call.getInt("level") ?? 0)
+                    Task {
+                        for a in Activity<SpeedEyeAttributes>.activities {
+                            await a.update(ActivityContent(state: st, staleDate: nil))
+                        }
+                        call.resolve(["count": Activity<SpeedEyeAttributes>.activities.count])
+                    }
+                } else {
+                    call.resolve()
+                }
+            }
+
+            @objc func end(_ call: CAPPluginCall) {
+                if #available(iOS 16.2, *) {
+                    Task {
+                        for a in Activity<SpeedEyeAttributes>.activities {
+                            await a.end(nil, dismissalPolicy: .immediate)
+                        }
+                        call.resolve()
+                    }
+                } else {
+                    call.resolve()
+                }
+            }
+        }
+        SEFILE
+        cat > ios/App/App/MainViewController.swift <<'SEFILE'
+        import UIKit
+        import Capacitor
+
+        class MainViewController: NoowAudioViewController {
+            override open func capacitorDidLoad() {
+                super.capacitorDidLoad()
+                bridge?.registerPluginInstance(LiveActivityPlugin())
+            }
+        }
+        SEFILE
+        cat > ios/App/SpeedEyeWidget/SpeedEyeWidget.swift <<'SEFILE'
+        import ActivityKit
+        import WidgetKit
+        import SwiftUI
+
+        @main
+        struct SpeedEyeWidgets: WidgetBundle {
+            var body: some Widget {
+                SpeedEyeLiveActivity()
+            }
+        }
+
+        func seColor(_ level: Int) -> Color {
+            if level >= 2 { return .red }
+            if level == 1 { return .orange }
+            return .green
+        }
+
+        struct SpeedBadge: View {
+            let speed: Int
+            var body: some View {
+                VStack(spacing: 0) {
+                    Text("\(speed)").font(.title2).bold().foregroundColor(.white)
+                    Text("km/h").font(.caption2).foregroundColor(.gray)
+                }
+            }
+        }
+
+        struct LimitBadge: View {
+            let limit: Int
+            var body: some View {
+                ZStack {
+                    Circle().fill(Color.white)
+                    Circle().stroke(Color.red, lineWidth: 4)
+                    Text("\(limit)").font(.headline).bold().foregroundColor(.black)
+                }
+                .frame(width: 40, height: 40)
+                .opacity(limit > 0 ? 1 : 0)
+            }
+        }
+
+        struct LockView: View {
+            let state: SpeedEyeAttributes.ContentState
+            var body: some View {
+                HStack(spacing: 14) {
+                    SpeedBadge(speed: state.speed)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("NooW").font(.caption).foregroundColor(.gray)
+                        Text(state.title).font(.headline).foregroundColor(seColor(state.level)).lineLimit(1)
+                        Text(state.distance).font(.title3).bold().foregroundColor(.white)
+                    }
+                    Spacer()
+                    LimitBadge(limit: state.limit)
+                }
+                .padding(16)
+            }
+        }
+
+        struct SpeedEyeLiveActivity: Widget {
+            var body: some WidgetConfiguration {
+                ActivityConfiguration(for: SpeedEyeAttributes.self) { context in
+                    LockView(state: context.state)
+                        .activityBackgroundTint(Color.black.opacity(0.85))
+                        .activitySystemActionForegroundColor(Color.white)
+                } dynamicIsland: { context in
+                    DynamicIsland {
+                        DynamicIslandExpandedRegion(.leading) {
+                            SpeedBadge(speed: context.state.speed)
+                        }
+                        DynamicIslandExpandedRegion(.trailing) {
+                            LimitBadge(limit: context.state.limit)
+                        }
+                        DynamicIslandExpandedRegion(.bottom) {
+                            Text(context.state.title + "  " + context.state.distance)
+                                .font(.headline)
+                                .foregroundColor(seColor(context.state.level))
+                        }
+                    } compactLeading: {
+                        Image(systemName: "camera.fill").foregroundColor(seColor(context.state.level))
+                    } compactTrailing: {
+                        Text(context.state.distance.isEmpty ? "\(context.state.speed)" : context.state.distance)
+                            .font(.caption2)
+                            .foregroundColor(seColor(context.state.level))
+                    } minimal: {
+                        Image(systemName: "camera.fill").foregroundColor(seColor(context.state.level))
+                    }
+                }
+            }
+        }
+        SEFILE
+        cat > ios/App/SpeedEyeWidget/Info.plist <<'SEFILE'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
+          <key>CFBundleDisplayName</key><string>NooW</string>
+          <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+          <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+          <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          <key>CFBundlePackageType</key><string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+          <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+          <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+          <key>NSExtension</key>
+          <dict>
+            <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+          </dict>
+        </dict>
+        </plist>
+        SEFILE
+        cat > $RUNNER_TEMP/add_widget.rb <<'SEFILE'
+        require 'xcodeproj'
+        proj = Xcodeproj::Project.open('ios/App/App.xcodeproj')
+        app = proj.targets.find { |t| t.name == 'App' } or abort('App target not found')
+        team = ENV['TEAM_ID']
+        app_group = proj.main_group.children.find { |g| g.respond_to?(:path) && g.path == 'App' } or abort('App group not found')
+
+        # files of the app: the plugin, the view controller that registers it, and the shared data
+        refs = %w[LiveActivityPlugin.swift MainViewController.swift SpeedEyeAttributes.swift].map { |f| app_group.new_reference(f) }
+        app.add_file_references(refs)
+        attr_ref = refs.last
+
+        # the Live Activity extension
+        w = proj.new_target(:app_extension, 'SpeedEyeWidget', :ios, '16.2', nil, :swift)
+        wg = proj.main_group.new_group('SpeedEyeWidget', 'SpeedEyeWidget')
+        w.add_file_references([wg.new_reference('SpeedEyeWidget.swift'), attr_ref])
+        wg.new_reference('Info.plist')
+        w.build_configurations.each do |c|
+          s = c.build_settings
+          s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.speedeye.app.widget'
+          s['INFOPLIST_FILE'] = 'SpeedEyeWidget/Info.plist'
+          s['PRODUCT_NAME'] = '$(TARGET_NAME)'
+          s['SWIFT_VERSION'] = '5.0'
+          s['IPHONEOS_DEPLOYMENT_TARGET'] = '16.2'
+          s['TARGETED_DEVICE_FAMILY'] = '1'
+          s['CODE_SIGN_STYLE'] = 'Automatic'
+          s['DEVELOPMENT_TEAM'] = team
+          s['SKIP_INSTALL'] = 'YES'
+          s['GENERATE_INFOPLIST_FILE'] = 'NO'
+          s['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
+          s['LD_RUNPATH_SEARCH_PATHS'] = ['$(inherited)', '@executable_path/Frameworks', '@executable_path/../../Frameworks']
+        end
+        app.add_dependency(w)
+        embed = app.new_copy_files_build_phase('Embed Foundation Extensions')
+        embed.symbol_dst_subfolder_spec = :plug_ins
+        bf = embed.add_file_reference(w.product_reference, true)
+        bf.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
+        proj.save
+        puts 'Live Activity target added'
+        SEFILE
+        python3 speed-eye-app-v2/native-ios/install-native-controller.py ios/App/App/Base.lproj/Main.storyboard MainViewController
+        grep -q MainViewController ios/App/App/Base.lproj/Main.storyboard
+        /usr/libexec/PlistBuddy -c "Add :NSSupportsLiveActivities bool true" ios/App/App/Info.plist || /usr/libexec/PlistBuddy -c "Set :NSSupportsLiveActivities true" ios/App/App/Info.plist
+        ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj -N
+        ruby $RUNNER_TEMP/add_widget.rb
+        plutil -lint ios/App/SpeedEyeWidget/Info.plist
+        touch $RUNNER_TEMP/with-live-activity
+
+        ) || echo '⚠️ Live Activity part skipped'
+    - name: Build and upload to App Store Connect (TestFlight)
+      script: |
+        set -eo pipefail
+        set -o pipefail
+        cat > $RUNNER_TEMP/export.plist <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>upload</string>
+          <key>teamID</key><string>$TEAM_ID</string>
+          <key>signingStyle</key><string>automatic</string>
+          <key>manageAppVersionAndBuildNumber</key><false/>
+        </dict></plist>
+        EOF
+        build_and_upload() {
+          # Mandatory simulator bridge round-trip before every archive, including fallback.
+          bash speed-eye-app-v2/native-ios/native-bridge-smoke.sh speed-eye-app-v2 || return 1
+          if [ "${NOOW_CARPLAY_ENABLED:-0}" = "1" ]; then
+            bash speed-eye-app-v2/native-ios/build-carplay.sh speed-eye-app-v2 "$((100 + ${BUILD_NUMBER:-1}))"
+            return $?
+          fi
+          ( cd ios/App
+            if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+            rm -rf $RUNNER_TEMP/App.xcarchive $RUNNER_TEMP/out
+            xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath $RUNNER_TEMP/App.xcarchive archive \
+              DEVELOPMENT_TEAM=$TEAM_ID \
+              MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((100 + ${BUILD_NUMBER:-1})) \
+              TARGETED_DEVICE_FAMILY=1 \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee $RUNNER_TEMP/build.log ) || return 1
+          # Verify that the archive actually includes the NooW plugin and its required assets.
+          APP="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          if [ ! -d "$APP" ]; then
+            APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+          fi
+          [ -d "$APP" ] || { echo "No app bundle found in archive"; return 1; }
+          python3 - "$APP" <<'PYVERIFY' || return 1
+        import json, sys
+        from pathlib import Path
+        app = Path(sys.argv[1])
+        config = json.loads((app / "capacitor.config.json").read_text())
+        if "NoowAudioPlugin" in config.get("packageClassList", []):
+            raise SystemExit("Duplicate auto registration of NoowAudioPlugin")
+        if not (app / "public" / "data" / "fixed-europe.json").is_file():
+            raise SystemExit("Missing bundled camera snapshot")
+        for f in ("alarm.wav", "alarm-fixed.wav", "report-click.wav", "speed-warning.wav"):
+            if not (app / "public" / "assets" / f).is_file():
+                raise SystemExit("Missing native audio asset: " + f)
+        print("Single native registration, fixed-camera snapshot and audio assets verified.")
+        PYVERIFY
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist") || return 1
+          strings "$APP/$EXE" > "$RUNNER_TEMP/app-symbols.txt" || return 1
+          grep -q 'NoowAudioPlugin' "$RUNNER_TEMP/app-symbols.txt" || { echo "NoowAudioPlugin not found in the executable"; return 1; }
+          echo "NoowAudioPlugin class found in the executable."
+          # The archive is built unsigned; preserve the previously used Xcode export/upload path.
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 \
+            -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID 2>&1 | tee $RUNNER_TEMP/upload.log || return 1
+        }
+        if [ -f $RUNNER_TEMP/with-live-activity ] && build_and_upload; then
+          echo "## ✅ Built and uploaded WITH Live Activity" >> $GITHUB_STEP_SUMMARY
+        else
+          if [ -f "$RUNNER_TEMP/upload.log" ] && grep -qiE 'Unauthenticated|No Accounts with App Store Connect Access|Authentication failed|Invalid API key' "$RUNNER_TEMP/upload.log"; then
+            echo "Apple API preflight passed, but Xcode export authentication failed. No second archive will be attempted."
+            exit 1
+          fi
+          if [ -f $RUNNER_TEMP/with-live-activity ]; then
+            echo "## ⚠️ Live Activity part failed – the app was built without it" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            grep -hE "error:|No profiles|requires a provisioning|failed" $RUNNER_TEMP/build.log $RUNNER_TEMP/upload.log 2>/dev/null | sort -u | head -30 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            mkdir -p $RUNNER_TEMP/la-logs && cp $RUNNER_TEMP/*.log $RUNNER_TEMP/la-logs/ 2>/dev/null || true
+          else
+            echo "## ⚠️ Live Activity could not be added – building without it" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ -d $RUNNER_TEMP/ios-plain ]; then rm -rf ios && cp -R $RUNNER_TEMP/ios-plain ios; fi
+          build_and_upload || exit 1
+          echo "## ✅ Built and uploaded (without Live Activity)" >> $GITHUB_STEP_SUMMARY
+        fi
+        echo "Uploaded. It shows in App Store Connect > TestFlight in 10-30 minutes."
+    - name: Summary
+      script: cat "$GITHUB_STEP_SUMMARY" || true
+    artifacts:
+      - /tmp/noow/build.log
+      - /tmp/noow/upload.log
+      - /tmp/noow/summary.md
+      - /tmp/noow/bridge-smoke-build.log
+      - /tmp/noow/bridge-smoke-result.json
+      - /tmp/noow/bridge-smoke-runtime.log
+
+  # NooW Chat: the separate chat app (same steps as .github/workflows/ios-chat.yml)
+  noow-chat-ios:
+    name: NooW Chat iPhone (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      groups:
+      - noow_apple
+      node: '22'
+      xcode: latest
+      vars:
+        TEAM_ID: XA2N5XMGHS
+        RUNNER_TEMP: /tmp/noow
+        GITHUB_STEP_SUMMARY: /tmp/noow/summary.md
+    scripts:
+    - name: Prepare
+      script: |
+        set -eo pipefail
+        mkdir -p "$RUNNER_TEMP"
+        : > "$GITHUB_STEP_SUMMARY"
+        echo "Mac: $(sw_vers -productVersion)  Xcode: $(xcodebuild -version | head -1)"
+    - name: Apple key - verify before compiling
+      script: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PYKEY'
+        import os, re, uuid, base64
+        from pathlib import Path
+        def clean(value):
+            return value.strip().strip('"').strip("'").strip()
+        kid = clean(os.environ.get("ASC_KEY_ID", ""))
+        issuer = clean(os.environ.get("ASC_ISSUER_ID", ""))
+        if not re.fullmatch(r"[A-Z0-9]{10}", kid):
+            raise SystemExit("Invalid ASC_KEY_ID: expected a 10-character Apple key ID.")
+        try:
+            issuer = str(uuid.UUID(issuer))
+        except ValueError:
+            raise SystemExit("Invalid ASC_ISSUER_ID: expected a team Issuer ID (UUID), not the Team ID.")
+        raw = clean(os.environ.get("ASC_KEY_P8", "")).replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r", "")
+        raw = raw.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
+        body = "".join(raw.split())
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            if len(decoded) < 80:
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Invalid ASC_KEY_P8: expected the original Apple .p8 private key text.")
+        path = Path.home() / ".appstoreconnect" / "private_keys" / ("AuthKey_" + kid + ".p8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----\n")
+        path.chmod(0o600)
+        with open(os.environ["CM_ENV"], "a") as envfile:
+            envfile.write(f"ASC_KEY_ID={kid}\nASC_ISSUER_ID={issuer}\n")
+        with open(Path(os.environ["RUNNER_TEMP"]) / "apple-key-path", "w") as out:
+            out.write(str(path))
+        print("Apple key IDs and PEM format validated.")
+        PYKEY
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        openssl pkey -in "$KEY_FILE" -noout
+        # The cleaned values from CM_ENV become available in the NEXT script.
+    - name: Apple API - verify access to NooW Chat
+      script: |
+        set -euo pipefail
+        umask 077
+        KEY_FILE=$(cat "$RUNNER_TEMP/apple-key-path")
+        export APP_STORE_CONNECT_KEY_IDENTIFIER="$ASC_KEY_ID"
+        export APP_STORE_CONNECT_ISSUER_ID="$ASC_ISSUER_ID"
+        export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$KEY_FILE")"
+        # Fail here, not after a lengthy Xcode archive. Never print the private key.
+        app-store-connect apps list --bundle-id-identifier com.speedeye.chat --json > "$RUNNER_TEMP/noow-app.json"
+        python3 - <<'PYAPP'
+        import json, os
+        from pathlib import Path
+        result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "noow-app.json").read_text())
+        def matches(value):
+            if isinstance(value, dict):
+                return any(matches(v) for v in value.values())
+            if isinstance(value, list):
+                return any(matches(v) for v in value)
+            return isinstance(value, str) and value == "com.speedeye.chat"
+        if not matches(result):
+            raise SystemExit("Apple API did not return com.speedeye.chat. Verify the key belongs to the correct team and has app access.")
+        print("Apple API OK - com.speedeye.chat is accessible.")
+        PYAPP
+    - name: Install packages
+      script: |
+        set -e
+        cd noow-chat
+        # v307: the code of the chat is inside the app. Stop when it is missing, or when the app would still load a website.
+        for f in index.html boot.js chat.js config.js noow-cap.js chat/icon-192.png assets/leaflet.js; do [ -s www/$f ] || { echo "## ❌ Stopped: noow-chat/www/$f is missing on GitHub" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }; done
+        grep -q NOOW_BUNDLED www/boot.js && grep -q NOOW_BUNDLED www/chat.js || { echo "## ❌ Stopped: old chat files in noow-chat/www" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        node -e "const c=require('./capacitor.config.json');if(c.server&&c.server.url){console.log('noow-chat/capacitor.config.json still opens a website');process.exit(1)}"
+        npm install
+    - name: Push notifications and badge plugins
+      script: |
+        set -e
+        cd noow-chat
+        # same main version as Capacitor itself, or the iPhone packages can not be matched
+        M=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+        echo "Capacitor $M"
+        npm install @capacitor/push-notifications@^$M || npm install @capacitor/push-notifications@^$M --legacy-peer-deps
+        ls node_modules/@capacitor/push-notifications && touch $RUNNER_TEMP/with-push
+      ignore_failure: true
+    - name: Contacts plugin (find friends on NooW Chat)
+      script: |
+        set -e
+        cd noow-chat
+        npm install @capacitor-community/contacts@latest || npm install @capacitor-community/contacts@latest --legacy-peer-deps
+        ls node_modules/@capacitor-community/contacts && touch $RUNNER_TEMP/with-contacts
+      ignore_failure: true
+    - name: Keychain plugin (account stays after a new installation)
+      script: |
+        set -e
+        cd noow-chat
+        M=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+        npm install @aparajita/capacitor-secure-storage@^$M || npm install @aparajita/capacitor-secure-storage@^$M --legacy-peer-deps
+        ls node_modules/@aparajita/capacitor-secure-storage && touch $RUNNER_TEMP/with-keychain
+      ignore_failure: true
+    - name: NooW call screen (rings like a phone call)
+      script: |
+        set -e
+        cd noow-chat
+        mkdir -p noow-call/ios/Sources/NoowCallPlugin
+        cat > noow-call/package.json <<'NOOWFILE'
+        {
+          "name": "noow-call",
+          "version": "1.0.0",
+          "description": "NooW Chat: real iPhone call screen",
+          "main": "index.js",
+          "files": ["ios/Sources", "Package.swift", "index.js"],
+          "capacitor": {"ios": {"src": "ios"}},
+          "peerDependencies": {"@capacitor/core": ">=8.0.0"}
+        }
+        NOOWFILE
+        cat > noow-call/Package.swift <<'NOOWFILE'
+        // swift-tools-version: 5.9
+        import PackageDescription
+
+        let package = Package(
+            name: "NoowCall",
+            platforms: [.iOS(.v15)],
+            products: [.library(name: "NoowCall", targets: ["NoowCallPlugin"])],
+            dependencies: [.package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0"),
+                           .package(url: "https://github.com/stasel/WebRTC.git", from: "159.0.0")],
+            targets: [
+                .target(
+                    name: "NoowCallPlugin",
+                    dependencies: [
+                        .product(name: "Capacitor", package: "capacitor-swift-pm"),
+                        .product(name: "Cordova", package: "capacitor-swift-pm"),
+                        .product(name: "WebRTC", package: "WebRTC")
+                    ],
+                    path: "ios/Sources/NoowCallPlugin")
+            ]
+        )
+        NOOWFILE
+        cat > noow-call/index.js <<'NOOWFILE'
+        module.exports = {}
+        NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowCallCenter.swift <<'NOOWFILE'
+        import Foundation
+        import UIKit
+        import AVFoundation
+        import CallKit
+        import PushKit
+        import Security
+        import UserNotifications
+
+        /* The iPhone's own call screen for NooW Chat.
+           A voice call is made by the app itself (NoowVoice.swift). A video call stays in the web page and CallKit only rings:
+           while a CallKit call is alive the page can not use the microphone, so after "Accept" the app comes to the front,
+           the CallKit call is closed, and only then the page is told to answer.
+           The push carries no name and no number. The app asks the NooW server who is calling. */
+        @objc(NoowCallCenter)
+        public final class NoowCallCenter: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
+            public static let shared = NoowCallCenter()
+
+            // called by the AppDelegate at every start, also when the phone is locked and no window exists
+            @objc public static func boot() { shared.start() }
+
+            weak var plugin: NoowCallPlugin?
+            private(set) var token = ""
+            private var started = false
+            private var registry: PKPushRegistry?
+            private(set) var provider: CXProvider?
+
+            private struct Ringing {
+                let uuid: UUID
+                let id: String
+                var answered = false
+                var native = false        // a voice call that the app takes itself
+                let since = Date()
+            }
+            private var ringing: Ringing?
+            private var timer: Timer?
+            private var audioOn = false
+            private var handedOver: Date?
+            private var tapNoteShown = false
+            private var task: UIBackgroundTaskIdentifier = .invalid
+
+            func start() {
+                if started { return }
+                started = true
+                let p = CXProvider(configuration: configuration())
+                p.setDelegate(self, queue: nil)
+                provider = p
+                let r = PKPushRegistry(queue: .main)
+                r.delegate = self
+                r.desiredPushTypes = [.voIP]
+                registry = r
+                NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+
+            private func configuration() -> CXProviderConfiguration {
+                let c = CXProviderConfiguration()
+                c.supportsVideo = true
+                c.maximumCallGroups = 1
+                c.maximumCallsPerCallGroup = 1
+                c.supportedHandleTypes = [.generic]
+                c.includesCallsInRecents = false
+                // no file = the iPhone's own ringtone
+                let ring = UserDefaults.standard.string(forKey: "noow.ring") ?? "iphone"
+                let file = "noow-ring-" + ring + ".wav"
+                if ring != "iphone", Bundle.main.path(forResource: file, ofType: nil) != nil { c.ringtoneSound = file }
+                if let path = Bundle.main.path(forResource: "noow-call-icon.png", ofType: nil) { c.iconTemplateImageData = try? Data(contentsOf: URL(fileURLWithPath: path)) }
+                return c
+            }
+
+            func setRing(_ name: String) {
+                UserDefaults.standard.set(name, forKey: "noow.ring")
+                provider?.configuration = configuration()
+            }
+
+            // MARK: push
+
+            public func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
+                guard type == .voIP else { return }
+                token = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
+                plugin?.send("voipToken", ["token": token])
+            }
+
+            public func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+                if type == .voIP { token = "" }
+            }
+
+            public func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
+                let id = (payload.dictionaryPayload["call"] as? String ?? "").lowercased()
+                report(id, (payload.dictionaryPayload["kind"] as? String) == "video", completion)
+            }
+
+            // Apple's rule: every push of this kind must show a call, at once.
+            private func report(_ id: String, _ video: Bool, _ completion: @escaping () -> Void) {
+                let native = !video && NoowVoice.shared.ready
+                let uuid = UUID(uuidString: id) ?? UUID()
+                let update = CXCallUpdate()
+                update.remoteHandle = CXHandle(type: .generic, value: "NooW")
+                update.localizedCallerName = "NooW"
+                update.hasVideo = !native            // video: iPhone then unlocks and opens the app after "Accept"
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                beginTask()
+                provider?.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+                    DispatchQueue.main.async {
+                        completion()
+                        guard let self = self else { return }
+                        if error != nil {        // Do Not Disturb, or the same call twice
+                            if self.ringing == nil { self.endTask() }
+                            return
+                        }
+                        if NoowVoice.shared.call != nil {        // already talking: one call at a time
+                            self.provider?.reportCall(with: uuid, endedAt: nil, reason: .unanswered)
+                            self.rpc("noow_chat_call_end", ["p_call": id, "p_state": "busy"]) { _ in }
+                            self.endTask()
+                            return
+                        }
+                        self.ringing = Ringing(uuid: uuid, id: id, native: native)
+                        self.tapNoteShown = false
+                        if NoowCallStore.load() == nil { self.finish(.failed); return }        // signed out on this phone
+                        self.plugin?.send("incoming", ["id": id])
+                        self.whoIsCalling(uuid, id)
+                        self.watch()
+                    }
+                }
+            }
+
+            private func whoIsCalling(_ uuid: UUID, _ id: String) {
+                rpc("noow_chat_call_poll", [:]) { [weak self] r in
+                    guard let self = self, let r = r, self.ringing?.uuid == uuid else { return }
+                    guard (r["id"] as? String)?.lowercased() == id, let phone = r["phone"] as? String else { return }
+                    let names = UserDefaults.standard.dictionary(forKey: "noow.names") as? [String: String] ?? [:]
+                    let update = CXCallUpdate()
+                    update.localizedCallerName = names[phone] ?? (r["name"] as? String) ?? phone
+                    var native = self.ringing?.native ?? false
+                    if native && !NoowVoice.shared.prepare(uuid, id, r) { native = false; self.ringing?.native = false }
+                    update.hasVideo = !native
+                    self.provider?.reportCall(with: uuid, updated: update)
+                    if native, self.ringing?.answered == true { self.takeVoice(uuid) }
+                }
+            }
+
+            // looks every 2 seconds if the caller gave up; after "Accept" it waits for the app to come to the front
+            private func watch() {
+                timer?.invalidate()
+                var beat = 0
+                let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                    guard let self = self, let c = self.ringing else { return }
+                    beat += 1
+                    if c.answered {
+                        if !c.native { self.tryHandOver() } else if let at = self.answeredAt, Date().timeIntervalSince(at) > 8 { self.finish(.failed) } else if beat % 6 == 0 { self.whoIsCalling(c.uuid, c.id) }
+                        return
+                    }
+                    if Date().timeIntervalSince(c.since) > 55 { self.finish(.unanswered); return }
+                    if beat % 8 == 0 {
+                        self.rpc("noow_chat_call_poll", ["p_call": c.id, "p_after": 0]) { [weak self] r in
+                            guard let self = self, let now = self.ringing, now.uuid == c.uuid, !now.answered, let state = r?["state"] as? String else { return }
+                            if state == "ended" || state == "missed" { self.finish(.remoteEnded) }
+                            else if state == "rejected" || state == "accepted" { self.finish(.answeredElsewhere) }
+                        }
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+
+            private func finish(_ reason: CXCallEndedReason) {
+                guard let c = ringing else { return }
+                ringing = nil
+                timer?.invalidate(); timer = nil
+                NoowVoice.shared.drop(c.uuid)
+                provider?.reportCall(with: c.uuid, endedAt: nil, reason: reason)
+                endTask()
+            }
+
+            // "Accept" for a voice call: from here on NoowVoice has the call
+            private func takeVoice(_ uuid: UUID) {
+                guard NoowVoice.shared.accept(uuid) else { return }
+                ringing = nil
+                timer?.invalidate(); timer = nil
+            }
+            func voiceConnected() { endTask() }
+            func voiceOver() { endTask() }
+
+            // MARK: answer
+
+            public func providerDidReset(_ provider: CXProvider) { if let v = NoowVoice.shared.call { _ = NoowVoice.shared.hangUp(v.uuid) }; ringing = nil; timer?.invalidate(); timer = nil; audioOn = false; endTask() }
+
+            private var answeredAt: Date?
+            public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+                guard ringing?.uuid == action.callUUID else { action.fail(); return }
+                ringing?.answered = true
+                answeredAt = Date()
+                if ringing?.native == true {
+                    action.fulfill()
+                    takeVoice(action.callUUID)        // not prepared yet (slow network): whoIsCalling() takes it as soon as it is
+                    return
+                }
+                action.fulfill()
+                tryHandOver()
+            }
+
+            public func provider(_ provider: CXProvider, perform action: CXStartCallAction) { NoowVoice.shared.started(action) }
+            public func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) { NoowVoice.shared.muted(action.isMuted); action.fulfill() }
+
+            public func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+                if ringing?.uuid != action.callUUID, NoowVoice.shared.hangUp(action.callUUID) { action.fulfill(); return }
+                if let c = ringing, c.uuid == action.callUUID {
+                    rpc("noow_chat_call_end", ["p_call": c.id, "p_state": c.answered ? "ended" : "rejected"]) { [weak self] _ in self?.endTask() }
+                    plugin?.send("declined", ["id": c.id])
+                    NoowVoice.shared.drop(c.uuid)
+                    ringing = nil
+                    timer?.invalidate(); timer = nil
+                }
+                action.fulfill()
+            }
+
+            public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+                if NoowVoice.shared.call?.accepted == true || ringing?.native == true { NoowVoice.shared.activated(audioSession); return }
+                audioOn = true
+                if ringing == nil { release() }        // came too late: give the microphone back
+            }
+
+            public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { NoowVoice.shared.deactivated(audioSession); audioOn = false }
+
+            @objc private func becameActive() { if ringing?.answered == true { tryHandOver() } }
+
+            private func tryHandOver() {
+                guard let c = ringing, c.answered, let at = answeredAt else { return }
+                let waited = Date().timeIntervalSince(at)
+                if UIApplication.shared.applicationState != .active {
+                    if waited > 3, !tapNoteShown { tapNoteShown = true; tapNote() }
+                    if waited > 40 {
+                        rpc("noow_chat_call_end", ["p_call": c.id, "p_state": "ended"]) { _ in }
+                        finish(.failed)
+                    }
+                    return
+                }
+                // close the CallKit call only after iOS really gave us the sound, or it stays stuck
+                if !audioOn && waited < 2 { return }
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["noow.tap"])
+                finish(.answeredElsewhere)
+                handedOver = Date()
+                tell(c.id)
+            }
+
+            // wait until iOS took the sound back, then the page may use the microphone
+            private func tell(_ id: String) {
+                let waited = Date().timeIntervalSince(handedOver ?? Date())
+                if audioOn && waited < 1.5 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tell(id) }
+                    return
+                }
+                release()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.plugin?.send("answer", ["id": id]) }
+            }
+
+            private func release() {
+                audioOn = false
+                try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            }
+
+            private func tapNote() {
+                let n = UNMutableNotificationContent()
+                n.title = "NooW"
+                n.body = "Tap here to talk"
+                n.sound = .default
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "noow.tap", content: n, trigger: nil))
+            }
+
+            // MARK: called by the page
+
+            var ringingId: String { return ringing?.id ?? "" }
+
+            // the person answered or declined inside the app, or the call is over
+            func close(_ id: String, answered: Bool, done: @escaping () -> Void) {
+                guard let c = ringing, id.isEmpty || c.id == id.lowercased() else { done(); return }
+                _ = c
+                finish(answered ? .answeredElsewhere : .remoteEnded)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: done)
+            }
+
+            // MARK: server
+
+            func rpc(_ name: String, _ args: [String: Any], _ done: @escaping ([String: Any]?) -> Void) {
+                guard let cfg = NoowCallStore.load(), let base = cfg["base"], let key = cfg["key"], let url = URL(string: base + "/rest/v1/rpc/" + name) else { done(nil); return }
+                var body = args
+                body["p_device"] = cfg["device"] ?? ""
+                body["p_secret"] = cfg["secret"] ?? ""
+                var q = URLRequest(url: url, timeoutInterval: 8)
+                q.httpMethod = "POST"
+                q.setValue(key, forHTTPHeaderField: "apikey")
+                if key.hasPrefix("eyJ") { q.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+                q.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                q.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                URLSession.shared.dataTask(with: q) { data, _, _ in
+                    let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                    DispatchQueue.main.async { done(o) }
+                }.resume()
+            }
+
+            private func beginTask() {
+                if task != .invalid { return }
+                task = UIApplication.shared.beginBackgroundTask(withName: "noow.call") { [weak self] in self?.endTask() }
+            }
+
+            private func endTask() {
+                if task == .invalid { return }
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
+        }
+
+        /* What the app needs to ask the server who is calling while the phone is locked: only in this iPhone's Keychain. */
+        enum NoowCallStore {
+            private static var query: [String: Any] {
+                return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "noow.call", kSecAttrAccount as String: "server"]
+            }
+            static func save(_ v: [String: String]) {
+                guard let d = try? JSONSerialization.data(withJSONObject: v) else { return }
+                SecItemDelete(query as CFDictionary)
+                var q = query
+                q[kSecValueData as String] = d
+                q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                SecItemAdd(q as CFDictionary, nil)
+            }
+            static func load() -> [String: String]? {
+                var q = query
+                q[kSecReturnData as String] = true
+                q[kSecMatchLimit as String] = kSecMatchLimitOne
+                var out: CFTypeRef?
+                guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+                return (try? JSONSerialization.jsonObject(with: d)) as? [String: String]
+            }
+            static func clear() { SecItemDelete(query as CFDictionary) }
+        }
+        NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowVoice.swift <<'NOOWFILE'
+        import Foundation
+        import UIKit
+        import AVFoundation
+        import CallKit
+        import CryptoKit
+        import WebRTC
+
+        /* A voice call of NooW Chat made by the iPhone itself, not by the web page.
+           The app owns the sound, so ear / loudspeaker / Bluetooth work like in a normal phone call, the call works with a locked
+           phone, and after "Accept" the sound starts at once. The encryption is the same as in the page: the server only carries
+           text that it can not read. Everything here runs on the main thread. */
+        final class NoowVoice: NSObject, RTCPeerConnectionDelegate {
+            static let shared = NoowVoice()
+
+            private static let factory: RTCPeerConnectionFactory = {
+                RTCInitializeSSL()
+                return RTCPeerConnectionFactory()
+            }()
+
+            final class Call {
+                let uuid: UUID
+                var id: String
+                var phone = ""
+                var name = ""
+                let out: Bool
+                var key: SymmetricKey?
+                var pc: RTCPeerConnection?
+                var track: RTCAudioTrack?
+                var answer: RTCSessionDescription?      // made while it rings, used only after "Accept"
+                var accepted = false
+                var answering = false
+                var remoteSet = false
+                var iceIn: [RTCIceCandidate] = []
+                var iceOut: [RTCIceCandidate] = []
+                var lastIce = 0
+                var polling = false
+                var began = Date()
+                var linkBegan: Date?
+                var connectedAt: Date?
+                var brokenAt: Date?
+                var muted = false
+                var speaker = false
+                var over = false
+                init(uuid: UUID, id: String, out: Bool) { self.uuid = uuid; self.id = id; self.out = out }
+            }
+
+            private(set) var call: Call?
+            private var timer: Timer?
+            private var tone: AVAudioPlayer?
+            private let controller = CXCallController()
+            private var center: NoowCallCenter { return NoowCallCenter.shared }
+
+            private override init() {
+                super.init()
+                NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
+            }
+
+            /// The page gave this phone's key, so the app can make and take voice calls without it.
+            var ready: Bool { return !((NoowCallStore.load()?["priv"]) ?? "").isEmpty }
+
+            // MARK: encryption, the same as in the page (ECDH P-256, AES-GCM)
+
+            private static func raw(_ text: String) -> Data? {
+                var t = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while t.count % 4 != 0 { t += "=" }
+                return Data(base64Encoded: t)
+            }
+
+            private func key(for pub: String) -> SymmetricKey? {
+                guard let cfg = NoowCallStore.load(), let d = NoowVoice.raw(cfg["priv"] ?? ""), let p = NoowVoice.raw(pub),
+                      let mine = try? P256.KeyAgreement.PrivateKey(rawRepresentation: d),
+                      let their = try? P256.KeyAgreement.PublicKey(x963Representation: p),
+                      let shared = try? mine.sharedSecretFromKeyAgreement(with: their) else { return nil }
+                let bytes: Data = shared.withUnsafeBytes { Data($0) }
+                return SymmetricKey(data: bytes)
+            }
+
+            private func seal(_ object: [String: Any], _ key: SymmetricKey) -> String? {
+                guard let plain = try? JSONSerialization.data(withJSONObject: object), let box = try? AES.GCM.seal(plain, using: key) else { return nil }
+                let nonce: Data = box.nonce.withUnsafeBytes { Data($0) }
+                return "e1:" + nonce.base64EncodedString() + ":" + (box.ciphertext + box.tag).base64EncodedString()
+            }
+
+            private func unseal(_ text: String, _ key: SymmetricKey) -> [String: Any]? {
+                let parts = text.components(separatedBy: ":")
+                guard parts.count == 3, parts[0] == "e1", let iv = Data(base64Encoded: parts[1]), let body = Data(base64Encoded: parts[2]), body.count > 16,
+                      let nonce = try? AES.GCM.Nonce(data: iv),
+                      let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: body.prefix(body.count - 16), tag: body.suffix(16)),
+                      let plain = try? AES.GCM.open(box, using: key) else { return nil }
+                return (try? JSONSerialization.jsonObject(with: plain)) as? [String: Any]
+            }
+
+            /// The key of a person that was seen first is kept by the page. Another key needs the person's "yes" in the app.
+            private func known(_ phone: String, _ pub: String) -> Bool {
+                guard let text = NoowCallStore.load()?["peers"], let data = text.data(using: .utf8),
+                      let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: String], let old = all[phone] else { return true }
+                return old == pub
+            }
+
+            // MARK: the connection
+
+            private func connection(_ c: Call) -> Bool {
+                let cfg = NoowCallStore.load() ?? [:]
+                let conf = RTCConfiguration()
+                conf.sdpSemantics = .unifiedPlan
+                conf.bundlePolicy = .maxBundle
+                conf.rtcpMuxPolicy = .require
+                conf.continualGatheringPolicy = .gatherContinually
+                if cfg["relay"] == "1" { conf.iceTransportPolicy = .relay }
+                var servers: [RTCIceServer] = []
+                if let data = (cfg["ice"] ?? "").data(using: .utf8), let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                    for s in list {
+                        let urls = (s["urls"] as? [String]) ?? ((s["urls"] as? String).map { [$0] } ?? [])
+                        if urls.isEmpty { continue }
+                        servers.append(RTCIceServer(urlStrings: urls, username: s["username"] as? String, credential: s["credential"] as? String))
+                    }
+                }
+                if servers.isEmpty { servers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])] }
+                conf.iceServers = servers
+                let none = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+                let session = RTCAudioSession.sharedInstance()
+                session.useManualAudio = true             // the sound starts only when the iPhone gives it to this call
+                session.isAudioEnabled = false
+                guard let pc = NoowVoice.factory.peerConnection(with: conf, constraints: none, delegate: self) else { return false }
+                let track = NoowVoice.factory.audioTrack(with: NoowVoice.factory.audioSource(with: none), trackId: "noow-voice")
+                _ = pc.add(track, streamIds: ["noow"])
+                c.pc = pc
+                c.track = track
+                return true
+            }
+
+            private func sound() {
+                let conf = RTCAudioSessionConfiguration.webRTC()
+                conf.category = AVAudioSession.Category.playAndRecord.rawValue
+                conf.mode = AVAudioSession.Mode.voiceChat.rawValue        // starts at the ear
+                conf.categoryOptions = [.allowBluetooth]
+                RTCAudioSessionConfiguration.setWebRTC(conf)
+                let session = RTCAudioSession.sharedInstance()
+                session.lockForConfiguration()
+                try? session.setConfiguration(conf)
+                session.unlockForConfiguration()
+            }
+
+            // MARK: a call to somebody
+
+            func start(phone: String, name: String, pub: String) -> String? {
+                if call != nil || !center.ringingId.isEmpty { return "busy" }
+                guard let k = key(for: pub) else { return "key" }
+                let c = Call(uuid: UUID(), id: "", out: true)
+                c.phone = phone; c.name = name; c.key = k; c.accepted = true
+                call = c
+                let action = CXStartCallAction(call: c.uuid, handle: CXHandle(type: .generic, value: name.isEmpty ? phone : name))
+                action.isVideo = false
+                controller.request(CXTransaction(action: action)) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil, self?.call === c { self?.finish(c, "failed", tell: true) } }
+                }
+                tellPage(c)
+                return nil
+            }
+
+            /// CallKit allows the call now.
+            func started(_ action: CXStartCallAction) {
+                guard let c = call, c.uuid == action.callUUID, c.out else { action.fail(); return }
+                sound()
+                action.fulfill()
+                let update = CXCallUpdate()
+                update.localizedCallerName = c.name.isEmpty ? c.phone : c.name
+                update.hasVideo = false
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                center.provider?.reportCall(with: c.uuid, updated: update)
+                center.provider?.reportOutgoingCall(with: c.uuid, startedConnectingAt: nil)
+                guard connection(c), let pc = c.pc else { finish(c, "failed", tell: true); return }
+                pc.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { [weak self] sdp, _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        guard let sdp = sdp else { self.finish(c, "failed", tell: true); return }
+                        pc.setLocalDescription(sdp) { [weak self] error in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                if error != nil { self.finish(c, "failed", tell: true) } else { self.sendOffer(c, sdp) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            private func sendOffer(_ c: Call, _ sdp: RTCSessionDescription) {
+                guard let k = c.key, let text = seal(["type": "offer", "sdp": sdp.sdp], k) else { finish(c, "failed", tell: true); return }
+                center.rpc("noow_chat_call_start", ["p_to": c.phone, "p_video": false, "p_offer": text]) { [weak self] r in
+                    guard let self = self else { return }
+                    let id = (r?["id"] as? String) ?? ""
+                    if self.call !== c || c.over {
+                        if !id.isEmpty { self.center.rpc("noow_chat_call_end", ["p_call": id, "p_state": "ended"]) { _ in } }
+                        return
+                    }
+                    if id.isEmpty {
+                        let body = r?["body"] as? [String: Any]
+                        self.finish(c, (body?["error"] as? String) ?? "offline", tell: false); return
+                    }
+                    c.id = id.lowercased()
+                    c.began = Date()
+                    self.flushIce(c)
+                    self.watch(c)
+                    self.tellPage(c)
+                }
+            }
+
+            // MARK: a call from somebody
+
+            /// Called while it rings. Everything is prepared, but nothing is sent before "Accept" (the caller can not see this phone's address).
+            func prepare(_ uuid: UUID, _ id: String, _ r: [String: Any]) -> Bool {
+                if let c = call { return c.uuid == uuid }
+                guard (r["video"] as? Bool) != true, let phone = r["phone"] as? String, let pub = r["pubkey"] as? String, let offer = r["offer"] as? String,
+                      known(phone, pub), let k = key(for: pub), let sdp = unseal(offer, k)?["sdp"] as? String else { return false }
+                let c = Call(uuid: uuid, id: id, out: false)
+                let names = UserDefaults.standard.dictionary(forKey: "noow.names") as? [String: String] ?? [:]
+                c.phone = phone; c.name = names[phone] ?? (r["name"] as? String) ?? phone; c.key = k
+                guard connection(c), let pc = c.pc else { return false }
+                call = c
+                pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        if error != nil { if c.accepted { self.finish(c, "failed", tell: true) }; return }
+                        c.remoteSet = true
+                        pc.answer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { [weak self] answer, _ in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                guard let answer = answer else { if c.accepted { self.finish(c, "failed", tell: true) }; return }
+                                c.answer = answer
+                                if c.accepted { self.sendAnswer(c) }
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+
+            /// "Accept" on the call screen. False: this call is not prepared here, the page takes it.
+            func accept(_ uuid: UUID) -> Bool {
+                guard let c = call, c.uuid == uuid, !c.out else { return false }
+                c.accepted = true
+                c.linkBegan = Date()
+                sound()
+                if c.answer != nil { sendAnswer(c) }
+                watch(c)
+                tellPage(c)
+                return true
+            }
+
+            private func sendAnswer(_ c: Call) {
+                guard !c.answering, let pc = c.pc, let answer = c.answer, let k = c.key, let text = seal(["type": "answer", "sdp": answer.sdp], k) else { return }
+                c.answering = true
+                pc.setLocalDescription(answer) { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.call === c else { return }
+                        if error != nil { self.finish(c, "failed", tell: true); return }
+                        self.pushAnswer(c, text, 3)
+                    }
+                }
+            }
+
+            private func pushAnswer(_ c: Call, _ text: String, _ tries: Int) {
+                center.rpc("noow_chat_call_answer", ["p_call": c.id, "p_answer": text]) { [weak self] r in
+                    guard let self = self, self.call === c else { return }
+                    if (r?["ok"] as? Bool) == true { self.flushIce(c); return }
+                    if r == nil, tries > 0 { self.pushAnswer(c, text, tries - 1); return }
+                    self.finish(c, "over", tell: true)
+                }
+            }
+
+            // MARK: addresses, answer and end of the call come from the server
+
+            private var maySendIce: Bool { return call.map { !$0.id.isEmpty && $0.accepted } ?? false }
+
+            private func flushIce(_ c: Call) {
+                guard maySendIce, let k = c.key else { return }
+                let list = c.iceOut
+                c.iceOut = []
+                for i in list {
+                    guard let text = seal(["candidate": i.sdp, "sdpMid": i.sdpMid ?? "0", "sdpMLineIndex": Int(i.sdpMLineIndex)], k) else { continue }
+                    center.rpc("noow_chat_call_ice", ["p_call": c.id, "p_cand": text]) { _ in }
+                }
+            }
+
+            private func watch(_ c: Call) {
+                timer?.invalidate()
+                var beat = 0
+                let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+                    guard let self = self, self.call === c else { return }
+                    beat += 1
+                    if let at = c.brokenAt, Date().timeIntervalSince(at) > 20 { self.finish(c, "lost", tell: true); return }
+                    if c.connectedAt == nil, let at = c.linkBegan, Date().timeIntervalSince(at) > 25 { self.finish(c, "network", tell: true); return }
+                    if c.connectedAt != nil && beat % 4 != 0 { return }
+                    self.poll(c)
+                }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+                poll(c)
+            }
+
+            private func poll(_ c: Call) {
+                if c.polling || c.id.isEmpty { return }
+                c.polling = true
+                center.rpc("noow_chat_call_poll", ["p_call": c.id, "p_after": c.lastIce]) { [weak self] r in
+                    c.polling = false
+                    guard let self = self, self.call === c, let r = r, let k = c.key else { return }
+                    if c.out, !c.remoteSet, let text = r["answer"] as? String, let sdp = self.unseal(text, k)?["sdp"] as? String, let pc = c.pc {
+                        c.remoteSet = true
+                        c.linkBegan = Date()
+                        self.quiet()
+                        self.tellPage(c)
+                        pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.call === c else { return }
+                                if error != nil { self.finish(c, "failed", tell: true); return }
+                                let wait = c.iceIn
+                                c.iceIn = []
+                                wait.forEach { pc.add($0) { _ in } }
+                            }
+                        }
+                    }
+                    for item in (r["ice"] as? [[String: Any]]) ?? [] {
+                        guard let n = (item["id"] as? NSNumber)?.intValue, n > c.lastIce else { continue }
+                        c.lastIce = n
+                        guard let text = item["c"] as? String, let o = self.unseal(text, k), let sdp = o["candidate"] as? String, !sdp.isEmpty else { continue }
+                        let i = RTCIceCandidate(sdp: sdp, sdpMLineIndex: Int32((o["sdpMLineIndex"] as? NSNumber)?.intValue ?? 0), sdpMid: o["sdpMid"] as? String)
+                        if c.remoteSet, c.pc?.remoteDescription != nil { c.pc?.add(i) { _ in } } else { c.iceIn.append(i) }
+                    }
+                    if let state = r["state"] as? String, ["ended", "rejected", "missed", "busy"].contains(state) { self.finish(c, state, tell: false) }
+                }
+            }
+
+            // MARK: end
+
+            /// The person ended the call (page or call screen).
+            func hangUp(_ uuid: UUID) -> Bool {
+                guard let c = call, c.uuid == uuid else { return false }
+                finish(c, "me", tell: true, callKit: false)
+                return true
+            }
+
+            func endFromPage() {
+                guard let c = call else { return }
+                controller.request(CXTransaction(action: CXEndCallAction(call: c.uuid))) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil, self?.call === c { self?.finish(c, "me", tell: true) } }
+                }
+            }
+
+            /// It stopped ringing without "Accept".
+            func drop(_ uuid: UUID) {
+                guard let c = call, c.uuid == uuid, !c.accepted else { return }
+                c.over = true
+                call = nil
+                c.pc?.close()
+            }
+
+            private func finish(_ c: Call, _ reason: String, tell: Bool, callKit: Bool = true) {
+                if c.over { return }
+                c.over = true
+                timer?.invalidate(); timer = nil
+                quiet()
+                if tell, !c.id.isEmpty { center.rpc("noow_chat_call_end", ["p_call": c.id, "p_state": "ended"]) { _ in } }
+                c.track?.isEnabled = false
+                c.pc?.close()
+                if callKit {
+                    let why: CXCallEndedReason = reason == "missed" ? .unanswered : ["failed", "network", "lost", "offline"].contains(reason) ? .failed : .remoteEnded
+                    center.provider?.reportCall(with: c.uuid, endedAt: nil, reason: why)
+                }
+                RTCAudioSession.sharedInstance().isAudioEnabled = false
+                tellPage(c, reason)
+                if call === c { call = nil }
+                screenAtEar()
+                center.voiceOver()
+            }
+
+            // MARK: sound
+
+            func activated(_ session: AVAudioSession) {
+                let s = RTCAudioSession.sharedInstance()
+                s.audioSessionDidActivate(session)
+                s.isAudioEnabled = true
+                guard let c = call else { return }
+                route(c)
+                if c.out && !c.remoteSet { ringBack() }
+            }
+
+            func deactivated(_ session: AVAudioSession) {
+                let s = RTCAudioSession.sharedInstance()
+                s.audioSessionDidDeactivate(session)
+                s.isAudioEnabled = false
+            }
+
+            // At the ear the screen goes dark and does not react to the cheek (it could close the call or open another app).
+            // Not with the loudspeaker, headphones or a car.
+            private func screenAtEar() {
+                var dark = false
+                if let c = call, c.accepted, !c.over, !c.speaker {
+                    dark = !AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker }
+                }
+                if UIDevice.current.isProximityMonitoringEnabled != dark { UIDevice.current.isProximityMonitoringEnabled = dark }
+            }
+
+            private func route(_ c: Call) {
+                let s = RTCAudioSession.sharedInstance()
+                s.lockForConfiguration()
+                try? s.overrideOutputAudioPort(c.speaker ? .speaker : .none)
+                s.unlockForConfiguration()
+            }
+
+            func setSpeaker(_ on: Bool) {
+                guard let c = call else { return }
+                c.speaker = on
+                route(c)
+                screenAtEar()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if self?.call === c { self?.tellPage(c) } }
+            }
+
+            // the speaker button of the iPhone's own call screen, headphones or a car
+            @objc private func routeChanged() {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.accepted, RTCAudioSession.sharedInstance().isAudioEnabled else { return }
+                    c.speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+                    self.tellPage(c)
+                }
+            }
+
+            func setMuted(_ on: Bool) {
+                guard let c = call else { return }
+                controller.request(CXTransaction(action: CXSetMutedCallAction(call: c.uuid, muted: on))) { [weak self] error in
+                    DispatchQueue.main.async { if error != nil { self?.muted(on) } }
+                }
+            }
+
+            func muted(_ on: Bool) {
+                guard let c = call else { return }
+                c.muted = on
+                c.track?.isEnabled = !on
+                tellPage(c)
+            }
+
+            /// "Tuut ... tuut" for the caller, at the ear.
+            private func ringBack() {
+                if tone != nil { return }
+                let rate = 16000, n = rate * 4
+                var pcm = Data(capacity: n * 2)
+                for i in 0..<n {
+                    let t = Double(i) / Double(rate)
+                    let edge = min(1, min(t, max(0, 1 - t)) * 100)
+                    let v = Int16(t < 1 ? sin(2 * Double.pi * 425 * t) * 7000 * edge : 0)
+                    withUnsafeBytes(of: v.littleEndian) { pcm.append(contentsOf: $0) }
+                }
+                var wav = Data()
+                func word(_ s: String) { wav.append(contentsOf: Array(s.utf8)) }
+                func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { wav.append(contentsOf: $0) } }
+                func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { wav.append(contentsOf: $0) } }
+                word("RIFF"); u32(36 + pcm.count); word("WAVEfmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+                word("data"); u32(pcm.count)
+                wav.append(pcm)
+                tone = try? AVAudioPlayer(data: wav)
+                tone?.numberOfLoops = -1
+                tone?.play()
+            }
+
+            private func quiet() { tone?.stop(); tone = nil }
+
+            // MARK: what the page shows
+
+            func info(_ c: Call, _ reason: String = "") -> [String: Any] {
+                let state = c.over ? "ended" : c.connectedAt != nil ? "connected" : c.out && !c.remoteSet ? (c.id.isEmpty ? "calling" : "ringing") : "connecting"
+                return ["id": c.id, "uuid": c.uuid.uuidString.lowercased(), "phone": c.phone, "name": c.name, "out": c.out, "state": state, "reason": reason, "muted": c.muted, "speaker": c.speaker,
+                        "startAt": (c.connectedAt?.timeIntervalSince1970 ?? 0) * 1000,
+                        "outputs": AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }]
+            }
+
+            var current: [String: Any] {
+                guard let c = call, c.accepted else { return [:] }
+                return info(c)
+            }
+
+            private func tellPage(_ c: Call, _ reason: String = "") {
+                if !c.accepted { return }
+                screenAtEar()
+                center.plugin?.send("voice", info(c, reason))
+            }
+
+            // MARK: WebRTC tells (on its own thread)
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.pc === peerConnection else { return }
+                    c.iceOut.append(candidate)
+                    self.flushIce(c)
+                }
+            }
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.call, c.pc === peerConnection else { return }
+                    switch newState {
+                    case .connected:
+                        c.brokenAt = nil
+                        if c.connectedAt == nil {
+                            c.connectedAt = Date()
+                            self.quiet()
+                            if c.out { self.center.provider?.reportOutgoingCall(with: c.uuid, connectedAt: nil) }
+                            self.center.voiceConnected()
+                            self.route(c)
+                        }
+                        self.tellPage(c)
+                    case .disconnected:
+                        if c.brokenAt == nil { c.brokenAt = Date() }
+                    case .failed:
+                        self.finish(c, c.connectedAt == nil ? "network" : "lost", tell: true)
+                    default:
+                        break
+                    }
+                }
+            }
+
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+            func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+            func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+        }
+        NOOWFILE
+        cat > noow-call/ios/Sources/NoowCallPlugin/NoowCallPlugin.swift <<'NOOWFILE'
+        import Foundation
+        import AVFoundation
+        import Capacitor
+
+        @objc(NoowCallPlugin)
+        public class NoowCallPlugin: CAPPlugin, CAPBridgedPlugin {
+            public let identifier = "NoowCallPlugin"
+            public let jsName = "NoowCall"
+            public let pluginMethods: [CAPPluginMethod] = [
+                CAPPluginMethod(name: "configure", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "setRing", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "setRoute", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceCall", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceEnd", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceMute", returnType: CAPPluginReturnPromise),
+                CAPPluginMethod(name: "voiceSpeaker", returnType: CAPPluginReturnPromise)
+            ]
+
+            override public func load() {
+                DispatchQueue.main.async {
+                    NoowCallCenter.shared.plugin = self
+                    NoowCallCenter.boot()
+                }
+            }
+
+            // kept until the page listens, so an answer from the lock screen is never lost
+            func send(_ event: String, _ data: [String: Any]) {
+                notifyListeners(event, data: data, retainUntilConsumed: true)
+            }
+
+            @objc func configure(_ call: CAPPluginCall) {
+                var v: [String: String] = [:]
+                for k in ["base", "key", "device", "secret", "priv", "peers", "ice", "relay"] { v[k] = call.getString(k) ?? "" }
+                NoowCallStore.save(v)
+                if let names = call.getObject("names") {
+                    var clean: [String: String] = [:]
+                    for (k, n) in names { if let s = n as? String { clean[k] = s } }
+                    UserDefaults.standard.set(clean, forKey: "noow.names")
+                }
+                let ring = call.getString("ring") ?? "iphone"
+                DispatchQueue.main.async {
+                    NoowCallCenter.shared.setRing(ring)
+                    call.resolve(["token": NoowCallCenter.shared.token])
+                }
+            }
+
+            @objc func setRing(_ call: CAPPluginCall) {
+                let ring = call.getString("ring") ?? "iphone"
+                DispatchQueue.main.async { NoowCallCenter.shared.setRing(ring); call.resolve() }
+            }
+
+            @objc func status(_ call: CAPPluginCall) {
+                DispatchQueue.main.async {
+                    let s = AVAudioSession.sharedInstance()
+                    call.resolve([
+                        "ringing": NoowCallCenter.shared.ringingId,
+                        "token": NoowCallCenter.shared.token,
+                        "category": s.category.rawValue,
+                        "mode": s.mode.rawValue,
+                        "voice": NoowVoice.shared.current,
+                        "outputs": s.currentRoute.outputs.map { $0.portType.rawValue }
+                    ])
+                }
+            }
+
+            @objc func close(_ call: CAPPluginCall) {
+                let id = call.getString("id") ?? "", answered = call.getBool("answered") ?? false
+                DispatchQueue.main.async { NoowCallCenter.shared.close(id, answered: answered) { call.resolve() } }
+            }
+
+            // MARK: voice calls made by the app itself
+
+            @objc func voiceCall(_ call: CAPPluginCall) {
+                let phone = call.getString("phone") ?? "", name = call.getString("name") ?? "", pub = call.getString("pub") ?? ""
+                AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                    DispatchQueue.main.async {
+                        if !ok { call.resolve(["ok": false, "why": "microphone"]); return }
+                        let why = NoowVoice.shared.start(phone: phone, name: name, pub: pub)
+                        call.resolve(["ok": why == nil, "why": why ?? ""])
+                    }
+                }
+            }
+
+            @objc func voiceEnd(_ call: CAPPluginCall) {
+                DispatchQueue.main.async { NoowVoice.shared.endFromPage(); call.resolve() }
+            }
+
+            @objc func voiceMute(_ call: CAPPluginCall) {
+                let on = call.getBool("on") ?? false
+                DispatchQueue.main.async { NoowVoice.shared.setMuted(on); call.resolve() }
+            }
+
+            @objc func voiceSpeaker(_ call: CAPPluginCall) {
+                let on = call.getBool("on") ?? false
+                DispatchQueue.main.async { NoowVoice.shared.setSpeaker(on); call.resolve() }
+            }
+
+            // signed out: this phone must not ring any more
+            @objc func clear(_ call: CAPPluginCall) {
+                NoowCallStore.clear()
+                UserDefaults.standard.removeObject(forKey: "noow.names")
+                call.resolve()
+            }
+
+            // moves the sound of the app itself; used only when the page's own way does not work
+            @objc func setRoute(_ call: CAPPluginCall) {
+                let speaker = call.getBool("speaker") ?? false, activate = call.getBool("activate") ?? false
+                DispatchQueue.main.async {
+                    let s = AVAudioSession.sharedInstance()
+                    var note = "ok"
+                    do {
+                        var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+                        if speaker { options.insert(.defaultToSpeaker) }
+                        try s.setCategory(.playAndRecord, mode: speaker ? .videoChat : .voiceChat, options: options)
+                        if activate { try s.setActive(true) }
+                        try s.overrideOutputAudioPort(speaker ? .speaker : .none)
+                    } catch { note = error.localizedDescription }
+                    call.resolve(["note": note, "outputs": s.currentRoute.outputs.map { $0.portType.rawValue }])
+                }
+            }
+        }
+        NOOWFILE
+        cat > $RUNNER_TEMP/sounds.py <<'NOOWFILE'
+        # makes the ringtones and message sounds of NooW Chat (no files from other people)
+        import math, struct, wave, sys, os
+        out = sys.argv[1]; os.makedirs(out, exist_ok=True); R = 22050
+        RINGS = {
+         'classic': ('sine', 2.5, [(880,0,.2),(660,.25,.2),(880,.5,.2),(660,.75,.2)]),
+         'marimba': ('triangle', 2.2, [(784,0,.18),(988,.15,.18),(1175,.3,.18),(988,.45,.18),(784,.6,.18),(1175,.9,.3)]),
+         'retro': ('square', 2.6, [(1318,0,.12),(1175,.13,.12),(740,.26,.22),(831,.5,.22),(1109,.74,.12),(988,.87,.12),(587,1,.22),(659,1.24,.22)]),
+         'bells': ('bell', 3.0, [(1568,0,.9),(1319,.35,.9),(1175,.7,.9),(784,1.05,1.2)]),
+         'digital': ('square', 1.8, [(1400,0,.07),(1400,.12,.07),(1400,.24,.07),(1400,.5,.07),(1400,.62,.07),(1400,.74,.07)]),
+         'soft': ('sine', 3.2, [(523,0,.5),(659,.4,.5),(784,.8,.5),(1047,1.2,.8)]),
+         'pulse': ('saw', 1.6, [(440,0,.35),(440,.5,.35)]),
+         'harp': ('triangle', 2.8, [(523,0,.4),(659,.08,.4),(784,.16,.4),(1047,.24,.4),(1319,.32,.5),(1568,.4,.7)])}
+        TONES = {
+         'pop': ('sine', [(1046,0,.09),(1318,.09,.12)]), 'ding': ('bell', [(1760,0,.6)]), 'chime': ('triangle', [(1319,0,.2),(1760,.12,.4)]),
+         'drop': ('sine', [(1600,0,.06),(900,.05,.12)]), 'knock': ('square', [(180,0,.05),(180,.14,.05)]), 'bubble': ('sine', [(600,0,.06),(900,.06,.06),(1300,.12,.1)]),
+         'note': ('triangle', [(988,0,.12),(1319,.12,.12),(1976,.24,.3)])}
+        def tone(w, p):
+            x = p - math.floor(p)
+            if w == 'square': return .6 if x < .5 else -.6
+            if w == 'saw': return 1.4 * x - .7
+            if w == 'triangle': return 4 * abs(x - .5) - 1
+            if w == 'bell': return .62 * math.sin(6.28318 * p) + .28 * math.sin(6.28318 * p * 2.76) + .14 * math.sin(6.28318 * p * 5.4)
+            return .85 * math.sin(6.28318 * p) + .15 * math.sin(12.56636 * p)
+        def make(w, notes, sec, echo):
+            N = int(R * sec); f = [0.0] * N
+            for hz, at, ln in notes:
+                a = int(at * R); L = int(ln * 1.6 * R)
+                for k in range(min(L, N - a)):
+                    f[a + k] += tone(w, hz * k / R) * min(1, k / 110) * math.exp(-3.2 * k / L) * min(1, (L - k) / 300)
+            if echo:
+                d = int(.13 * R)
+                for i in range(d, N): f[i] += .26 * f[i - d]
+            top = max(abs(v) for v in f) or 1
+            return [v / top for v in f]
+        def save(name, f, vol=.92):
+            w = wave.open(os.path.join(out, name), 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(R)
+            w.writeframes(b''.join(struct.pack('<h', int(v * vol * 32767)) for v in f)); w.close()
+        for k, (w, p, n) in RINGS.items():
+            one = make(w, n, p, True); save('noow-ring-' + k + '.wav', one * max(1, int(12 / p)))
+            if k == 'marimba': save('noow-ring.wav', (one * 20)[:int(R * 28)])      # when a call comes as a notification
+        for k, (w, n) in TONES.items():
+            save('noow-msg-' + k + '.wav', make(w, n, n[-1][1] + n[-1][2] * 1.6 + .35, True))
+        print(len(os.listdir(out)), 'sounds')
+        NOOWFILE
+        python3 $RUNNER_TEMP/sounds.py $RUNNER_TEMP/sounds
+        echo 'iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAYAAAA5ZDbSAAAPdElEQVR42u2dbbAkVXnHf0/P7F1ckF3IGhBNABcW4sIaiKAkYHgnIQlJCCRSibGkiElVXkorXxKTlKSsVGnFFJTmk1QRIyYaJWqCKbJgrA3rVmVdFFgiwi6FflBXXtblXffunfnnQz8HDp2emZ653dPd9/apmpp778ydOd3/8/zP836gG93oRje60Y1udKMbpQ9baRckKVxTUvAaFT3LzNQB3Cwwk+g6hmY2XOZnhs8zB33YZtCthaAmDqrMbJDz+quAI4Et/r4TgZMcLIuk1YCngQf8533As2b2zJjvXPYC6gAeLam97A2WtA44A3gj8CZgK3AqcDSwfsqv+SHwPPAQ8BiwB7gPeNDMfjBpLh3Ay6DLWFIlvR64DLgAuAT4yRH/Poz31jFfk2Ses+MA8BVgO3CXmT2UQ+eNpXFrKLC9+KZJOg64EvhV4CKX0FhJGka0Gz+m+tpoYSgCPQZ+AOwCPg980cweHjXnboyQWJeK8PtWSR+T9H29cixJOixpoOrHMPq+ePxI0r9JuszBjYHuRnaPzdykyyTd5Tc2BnXJb3hdYxTYD0i6XtJC3kJd7eD2o5/f4sBmpbVOUCeBHc/tQUnXxdIc2eWrUmoT//kESbdKWvQbNWgwsHljkGGbuyS9NaOMrVqpfZek72Yktq1jEOkFi5I+IGl99ppXtBYtqW9mS5JOAG4FrvCXlty+XAmUNvBrAdgLXG9mO+vQtJN5U7KD+5vAvQ7ukpsl/RXkG+9Fi3YzsF3S+81sYGaap6Zt8zJ/gtdH0o3A+3NW+kodw0iQPgP8gZkdlNTLc7W2DuAArqRXAzcD1zuwNk8GqVvtcGleA+wGftvM9s0DZJsTuMcA24BzgMN+oatxLPlW9APgF8xsd9BJWgdwB+5EBewgcEXVINscwQ2rtxtzBNk6cGtXvmKQS9+TraJ0mQ0duFODfLmZ3RtbHE20g3tuxN8S7bkduOPv/wA4BviMpB/LCEpzAI48VDcCv9EpVFM5RZaAk4FPu/QmZYGclBWgd3CvcSfGUgfuVKPv9+xSSTf5PtxrxB4cKVXHAQ8CG92w7+Khs2vXl5vZ3WUoXWWAEMJ+twGvybjmujG9wAm4TdLxqfwsL9SYlEDNA+AdpIlwS6vAtzwPpes44IO+H1stFO1KgJGmpz4E/Pi8I1QTkues5VRtwIVmtmM5VL0cMIK99gHg+Absu4NMZuWAdlN1Atwsaa1Ttc0NYN8XhpJOA36/AfvuMEoWOBj93naqPht4ezCd5inB5g6N97mKrxopMVz8NuDnSCsbzgQ+6q8NWq5w/flypXiW3GWTdJrnBg9qTI4L+Vt3j5jrjS3P8wrzfuesOdc2q+Ys6R+B360xKyMoU0+S1iQ94fMYRBWHRlpftKWl5lvQovcCPw0ccvpUJRTtTo2BpE3Ab9WsWAVN8zYze9z94Etm9lLVoZkdJk2TiWuV2rYXD4HTgKsd2F6Ve3B4/zuAtdFNpkYf7j/43jQcIeFfiqSaFqf83DDLQk2mtHsHXn/7Ow2R3h1m9g1X+oYjqgvvB/aHmmLam6F5gaQt7hZOqpDgxCniYmBTQ/zNt4y6jpCeamYvAl9rMU2HBd0H3jUtbrMAdG1UslkXXfVcKu8IzDJBifz3Er5TNe/FAL/sJtOgVIAlmStX60h9zlajIyFc3KfM7PkoyWBcEfhXXANNZtBihxnvmGoCWG7jb5kmeT6ZciG8idQRPmyAcnXrJNr1/cqAR4FvTOnCVFQA/jTwYuQtU00LOyHtalDYxE2mtJd/MfSnaIJyVTB/qefv+a+Mdj0J3GB/XuM6x+nAe4FnagI5YPBLpesToaBZ0pdr9gyF772uaMVeoDJJF0YVgJMqBIeS9nsSQ/bzLpb0dA3lreG7npK0sWjuVkKx/XcIHEXq460rJFhIucq56LDS7wO+V8BcCtL7Z2b2uKS17po1SWvN7MvAe2pgsmDrH+tsUgiHZApqOIU0HbauwEIh5Sr7t8hceoa0gco4eguL6PvA7b5YFt07JmDRGeGf3fRK5gxy0H3OKroPTwPwJrfFhk1VrrxlwhFjrmHHhH04LKJtZvZCZPu/YvGY2SLwpzUqXKcV1SemAfinplBS5qpcRZ6dc4HLcyIv4b13AotjTLzwOZ8do5kPnBH+29/Xm2NIMmBxepkAhw85uaJUmBCznfTQGM9V+P33eNlnm2cuPeaPUb7rxOn5ngJUDvAXvmBCeWh2zsOKAH6tu4wnxoinAXhThUZ8b8JjgbTk8v8pV5GPfB3wa8AZktbk3NyeU+u2EeDF9PycS6nG2Nc9M9sHfNi3rn7OvJOKAH49cESRsGF/ikDDsAKt2IBvAd8es5+FePPnzez5nAS0kHR/FWkJyDpgk5k9nKHyOLr0J2NY4LNFmcfvy9+RxmqPyGG4Da4Qla2YlhODD+IvaYOkJzP22HJHaCb2vhL6WRLZ6JL0npxuPvG1HMxcS3je750ISqkPkvTWgrb3tJ18hpLeViTLYxpPVlVFZGvdibIQOVRyH2OqKraQNicNkn1JlnXcXErcE7UzQ9MT6TmkKo1qLpN5rPHvOrJCZatfdjSpKu1ZTqNDMxv7GDP/6zMm3PnA+ki5yoY8785cUxHteTjK7s6Z50vPc0hZakYbpYp6SA8kHQlcF+kUQ0/GPz/nGsMN3xml1o7VniNqP1XS0cGrRYtyfuqW4FnBXXCJugZ4bWQrB2/PpVmlJ5LoB0kjTEZa5jqOnsM9+jBwg7+20ACQVbRsse49OBSvFe7Q6vR3yIMBH8xoqeEzrvDur4dzMlMOSdpJ2qSMUfQcxcGPckY4X9InzeyJCT0oE0lVZ7yUswf7Sj3sykkVknzI967FSXtweDhVXu2UenxO53YBbwBOipSr7AhZHgtjnBvh/37eTbBjgR2SrpZ09Jg5HvZF+EJFCtZSUTz6EyRFrqk+J+kR4CdKBDio9zdIunRKv+5m4HUZezrrHVtwqdubCQqE56+68+QY4D8jeh6MSFMKC30z8K/AdyXtnTDPDSV7/8K1PuvXtTyAM2OhIq/MyZEbdFoX5yQWuoo0OKGcRfs9SV/3vfrTY+j51VHD1FhTf120yObdzahX1NGRTPGe+yui6KK+6KyPNxkz//D3cyStd6As5/XtpKet7BhDz2/zbWAYVf0lBec9rEix2gc864tQZWnR+2v0RU/r4w3a9AlR7DTJuVG7gC+Y2YtjfM/XjvBdJyXMc+ZyHW+aZmVGkx5ome0cALkyhybDa3uAD2WZaQQ99xpS4YCbeYWw6E/xod/21NMF2nXo1yWuRQ9yAvdPkBatkfGUhffH9Jw06JoeKdPREQP85IhYKg0t+RBpZeEpo8ylCQ6LaxtWEREW3n1F55UUcCqEnKYfknZpp0U1PkPSIrmfHVfiUkB7bgo9m+tC+8rM6Iip4Z6WARzmedEU8x6lPTdFp/haFBcvDeCiOU1Nrcy7VNK6HHOJFtFz1gNXXmVDJqfpWy3ah8M8jyMtuxl7zQ2m5zDvRdI6q8ILL5myk+wicEfLSjFDWPCKAiu/qfQ8iNpRPDpNy+FZwoW3t6zfRQDo8nBuUQvp+aV7P21LJZsl/wn4H+DNLelHFbTPF4FT3QdtI7RnOT3vjZq7NSXu+wKw2cz2F3FRztyjw1fQLS1qFRjSbENt86h9ten0fIeD26usy46nyBjpAckHWtT3YhpzqYnODYCPVd7pzldOYmZPAX/fIm06XOd53gJh2BLtORR9bzez7aGNVdWtDIPJ9NEWSXGY4ynA1hy3ZUiJbRo9hzn89axx5WSGJpVBig9EUtyGfpBBGs51MPs5h4lc0yB6DnvvzNI7c6ZB5A06ltQvuj5qVNL0toD3mtm5cVWA0/PJpDW/GxrSbzqUp1zkAM/UMzqZsdVsLMV/VUMh9HJo+hxJ/yLpRD/udSDpPOBzpPlZahC4ty8H3LI6viekmRFnt8QBEub4Amni3ZFeV0yD7N6QkXkW7hqe9bAsK+PMBkkXkEaa2nLKWV51XlMWZ7iHf2lmf7Pck1espDOTBpJuIm1O0haQlcnMtAYtvF2u0Q+WeyS8lVRGElb+vaS1soPu9JWZ2yX+CDjTzB4r4xzDZVOSr64gDe8kPTOh19LOrk0w4/7Qwe2VcUhlKXtOiHCY2R7g3b4Khx1mhUc4xPNmM/u4nwM5aOLxsuGAys8Bv95RdWFw1wBfMrPLvCvBYDn7bpX1wQPvU3X6Cjical4a8xpgN/D2kN5bFrhlHy8bquc3Aid1ABc2h3aTngB+YNoDN+YtwQHMNwOvqvk8h7aBe7Dsk7+rBPjilqXWrlhwywY4hBHP6uh5pJ0bwN05D3DLPAE8+EqPmabV7SoaoeNOnzTd6cJ5gFsmCOFzznIla9hJ8CsoOZSavtfM3u3WRuXgUqLPOID5loY57ptQatInjZn/sZltc1NI8wC3TICDQvUz3f6LonOOIG0P8UdmdiA4gmhon6xJ5R5HRRKcrGJgQzrQXuBKM7vOwe3NG9yyJDh0x9lMc5LF65LYHml7o5uBm8zsmVBNUZZvuQ6AQ7rOmVH3894q04z7pIVh/wR8yMweiWPldU6yX1MNbttB7UXddh4nLen8iJn9b9TGeFA3uGUBPPRk8vPmtP+G2LOiTM6qMjrj7+plWjftAW7j5fOLQ5am6thrKwE46tf8GtI281Vq0DEl9kYEzPN6Vk6akzJmjaJkwuwZjd8E/oO0dGdXkNAI2Mblh/dLDDCsq2D/1YgGZF8F7gLOAM4h7YfVK2CT5s3fxpSqPEXaPupO0qTCr8cgNomKqwa4zABDnAwXt+x7GPiiU+Ke6CavA04kdZFu9cdG4I3+v0dPAP+gPz/qP++ODrPcZ2ZPZ5MawhybRMVVpc2GZPJ7SBt/LkeCYwoO4zngC6RF59vM7FCU6DeWFiWtd4k/npc70mbH8+5lMjM7OOYakwjUVimRtkwHhyQdS9qYa+MMNnCWgsNeugv4OHCnmX0nIz3DzKFYWUVLs7gCo+xQi+fWNkDLpOjQlCsOMCQVUHB4PZcSo6zOUfVTkzTsYfQ5A1bY6M8xwJCnBY+j4GQ5HqBI8lZ14kG/4gBDnhZclIIHdIM6D8VA0lGSvpM5/GnohydnD5H+pqS/lbQ158TQXptOMlkNAIfTxs6OTsIeRKeZhfGspE9Iusq9XfFhUh2oDabo4HA4g5eTtxc6Cl45Etzz5090FLwC919/rJN0v6RPSvqVjoJXHtBHSDoh68YrerhVN2i+qzLHEdElu69Ec6kb3ehGN7pRxfg/eBDVXMZdcF4AAAAASUVORK5CYII=' | base64 --decode > $RUNNER_TEMP/sounds/noow-call-icon.png
+        # a packed copy, so that the build sees a normal package and not a link
+        T=$(cd noow-call && npm pack --silent | tail -1)
+        npm install ./noow-call/$T || npm install ./noow-call/$T --legacy-peer-deps
+        ls node_modules/noow-call/Package.swift && touch $RUNNER_TEMP/with-call
+      ignore_failure: true
+    - name: Create the iOS project
+      script: |
+        set -e
+        cd noow-chat
+        npx cap add ios
+    - name: Icons and splash
+      script: |
+        set -e
+        cd noow-chat
+        npx capacitor-assets generate --ios --iconBackgroundColor '#0f121a' --splashBackgroundColor '#0f121a' || echo "icons skipped"
+    - name: Sync
+      script: |
+        set -e
+        cd noow-chat
+        npx cap sync ios || (npm uninstall @capacitor-community/contacts; rm -f $RUNNER_TEMP/with-contacts; npx cap sync ios)
+    - name: Check the iPhone packages
+      script: |
+        set -e
+        cd noow-chat
+        check() { ( cd ios/App; if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+          xcodebuild $SRC -scheme App -resolvePackageDependencies 2>&1 | tee $RUNNER_TEMP/packages.log ) }
+        check || check || {
+          echo "## ❌ Stopped: the packages do not match. Send this text to Claude:" >> $GITHUB_STEP_SUMMARY
+          grep -iE -A8 "resolve package|error:" $RUNNER_TEMP/packages.log | head -25 | tee -a $GITHUB_STEP_SUMMARY
+          exit 1
+        }
+    - name: Permissions text (Info.plist)
+      script: |
+        set -e
+        cd noow-chat
+        P=ios/App/App/Info.plist
+        B=/usr/libexec/PlistBuddy
+        $B -c "Delete :CFBundleDisplayName" $P || true
+        $B -c "Add :CFBundleDisplayName string NooW" $P
+        $B -c "Add :NSCameraUsageDescription string NooW Chat uses the camera for video calls." $P
+        $B -c "Add :NSMicrophoneUsageDescription string NooW Chat uses the microphone for voice and video calls." $P
+        $B -c "Add :NSPhotoLibraryUsageDescription string NooW Chat uses your photos and videos to send them in chats and for your profile picture." $P
+        $B -c "Add :NSContactsUsageDescription string NooW Chat checks which of your contacts use NooW Chat. Only encrypted fingerprints of the numbers are sent, never names." $P
+        $B -c "Add :UIBackgroundModes array" $P || true
+        $B -c "Add :UIBackgroundModes:0 string audio" $P
+        $B -c "Add :UIBackgroundModes:1 string voip" $P
+        $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
+        $B -c "Add :CFBundleURLTypes array" $P || true
+        $B -c "Add :CFBundleURLTypes:0 dict" $P
+        $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" $P
+        $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string noowchat" $P
+        plutil -lint $P
+    - name: Push setup (AppDelegate + entitlements)
+      script: |
+        set -e
+        cd noow-chat
+        if [ -f $RUNNER_TEMP/with-push ]; then
+          python3 - <<'PY'
+        from pathlib import Path
+        p = Path('ios/App/App/AppDelegate.swift'); s = p.read_text()
+        if 'capacitorDidRegisterForRemoteNotifications' not in s:
+            add = '''
+            func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+                NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+            }
+            func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+            }
+        '''
+            i = s.rstrip().rfind('}')
+            s = s[:i] + add + s[i:]
+            p.write_text(s)
+        # the call screen must be ready at every start, also with a locked phone and no window
+        if 'NoowCallCenter' not in s:
+            a = s.index('{', s.index('didFinishLaunchingWithOptions')) + 1
+            s = s[:a] + '\n        if let c = NSClassFromString("NoowCallCenter") as? NSObject.Type { _ = c.perform(NSSelectorFromString("boot")) }' + s[a:]
+            p.write_text(s)
+        print(s[:900]); print(s[-900:])
+        PY
+          cat > ios/App/App/App.entitlements <<'XML'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>aps-environment</key><string>production</string></dict></plist>
+        XML
+          plutil -lint ios/App/App/App.entitlements
+        fi
+    - name: Build and upload to App Store Connect (TestFlight)
+      script: |
+        set -e
+        cd noow-chat
+        set -o pipefail
+        cat > $RUNNER_TEMP/export.plist <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>upload</string>
+          <key>teamID</key><string>$TEAM_ID</string>
+          <key>signingStyle</key><string>automatic</string>
+          <key>manageAppVersionAndBuildNumber</key><false/>
+        </dict></plist>
+        EOF
+        # Calls and messages can not reach a closed app without push: stop here instead of building without it.
+        if [ ! -f $RUNNER_TEMP/with-push ] || [ ! -f ios/App/App/App.entitlements ]; then
+          echo "## ❌ Stopped: the push notifications part is missing" >> $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+        # Never send an app that lost a part: without the call part phones do not ring.
+        [ -f $RUNNER_TEMP/with-call ] || { echo "## ❌ Stopped: the call part is missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        # the account key lives only in the Keychain
+        [ -f $RUNNER_TEMP/with-keychain ] || { echo "## ❌ Stopped: the Keychain part is missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        for part in with-contacts; do [ -f $RUNNER_TEMP/$part ] || echo "## ⚠️ Missing: $part" | tee -a $GITHUB_STEP_SUMMARY; done
+        # 1. Build without a signature (Xcode refuses an ad-hoc signature together with push).
+        archive() {
+          ( cd ios/App
+            if [ -d App.xcworkspace ]; then SRC="-workspace App.xcworkspace"; else SRC="-project App.xcodeproj"; fi
+            rm -rf $RUNNER_TEMP/App.xcarchive
+            xcodebuild $SRC -scheme App -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath $RUNNER_TEMP/App.xcarchive archive \
+              DEVELOPMENT_TEAM=$TEAM_ID \
+              MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$((100 + ${BUILD_NUMBER:-1})) \
+              TARGETED_DEVICE_FAMILY=1 \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 | tee $RUNNER_TEMP/build.log )
+        }
+        if archive; then
+          echo "Built."
+        else
+          echo "## ❌ The build failed" >> $GITHUB_STEP_SUMMARY
+          echo "===== ERRORS: send this to Claude ====="; grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -40 || true
+          grep -hE "error:" $RUNNER_TEMP/build.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
+        fi
+        # 2. Put the push permission into the finished app. Apple keeps the permissions found here when it signs.
+        APP=$(find $RUNNER_TEMP/App.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)
+        [ -d "$APP" ] || { echo "## ❌ No app found after the build" >> $GITHUB_STEP_SUMMARY; exit 1; }
+        # ringtones and message sounds: iPhone looks for them directly inside the app
+        cp $RUNNER_TEMP/sounds/*.wav $RUNNER_TEMP/sounds/noow-call-icon.png "$APP/" || echo "## ⚠️ No sounds inside" >> $GITHUB_STEP_SUMMARY
+        cat > $RUNNER_TEMP/sign.plist <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>application-identifier</key><string>$TEAM_ID.com.speedeye.chat</string>
+          <key>com.apple.developer.team-identifier</key><string>$TEAM_ID</string>
+          <key>aps-environment</key><string>production</string>
+        </dict></plist>
+        EOF
+        plutil -lint $RUNNER_TEMP/sign.plist
+        if [ -d "$APP/Frameworks" ]; then
+          find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0 | while IFS= read -r -d '' F; do codesign --force --sign - "$F"; done
+        fi
+        codesign --force --sign - --entitlements $RUNNER_TEMP/sign.plist --generate-entitlement-der "$APP"
+        codesign -d --entitlements - --xml "$APP" > $RUNNER_TEMP/ent1.txt 2>/dev/null
+        grep -q aps-environment $RUNNER_TEMP/ent1.txt || { echo "## ❌ Push could not be put into the app" >> $GITHUB_STEP_SUMMARY; exit 1; }
+        # 3. Let Apple sign a copy first and look inside: is push really there?
+        AUTH="-allowProvisioningUpdates -authenticationKeyPath $HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+        sed 's#<string>upload</string>#<string>export</string>#' $RUNNER_TEMP/export.plist > $RUNNER_TEMP/export-check.plist
+        rm -rf $RUNNER_TEMP/check $RUNNER_TEMP/out $RUNNER_TEMP/ipa
+        if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export-check.plist -exportPath $RUNNER_TEMP/check $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
+          echo "## ❌ Apple did not sign the app" >> $GITHUB_STEP_SUMMARY
+          grep -hE "rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
+        fi
+        mkdir -p $RUNNER_TEMP/ipa
+        unzip -q "$(find $RUNNER_TEMP/check -name '*.ipa' -print -quit)" -d $RUNNER_TEMP/ipa
+        codesign -d --entitlements - --xml "$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)" > $RUNNER_TEMP/ent2.txt 2>/dev/null
+        if ! grep -q aps-environment $RUNNER_TEMP/ent2.txt; then
+          echo "## ❌ Stopped: Apple signed the app without push. Nothing was uploaded." >> $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+        echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
+        IPAAPP=$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)
+        cmp www/chat.js "$IPAAPP/public/chat.js" && cmp www/index.html "$IPAAPP/public/index.html" && ! grep -q '"url"' "$IPAAPP/capacitor.config.json" || { echo "## ❌ Stopped: the chat code is not inside the app" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        echo "## ✅ Chat code inside the app, no website" >> $GITHUB_STEP_SUMMARY
+        if [ -f $RUNNER_TEMP/with-call ] && grep -q NoowCallPlugin "$IPAAPP/capacitor.config.json"; then ls "$IPAAPP/Frameworks" | grep -q WebRTC && echo "## ✅ Voice calls inside" >> $GITHUB_STEP_SUMMARY || { echo "## ❌ Stopped: WebRTC is not inside the app"; exit 1; }; echo "## ✅ Call screen inside, sounds: $(ls "$IPAAPP" | grep -c '^noow-.*wav')" >> $GITHUB_STEP_SUMMARY; fi
+        # 4. Upload.
+        if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
+          echo "## ❌ The upload failed" >> $GITHUB_STEP_SUMMARY
+          grep -hE "rror" $RUNNER_TEMP/upload.log | sort -u | head -15 | fold -w 90 >> $GITHUB_STEP_SUMMARY || true
+          exit 1
+        fi
+        echo "## ✅ NooW Chat uploaded. It shows in App Store Connect > NooW Chat > TestFlight in 10-30 minutes." >> $GITHUB_STEP_SUMMARY
+    - name: Summary
+      script: |
+        cat "$GITHUB_STEP_SUMMARY" || true
+    artifacts:
+    - /tmp/noow/build.log
+    - /tmp/noow/upload.log
+    - /tmp/noow/packages.log
+    - /tmp/noow/summary.md
