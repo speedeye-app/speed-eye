@@ -632,6 +632,10 @@ workflows:
       script: |
         set -e
         cd noow-chat
+        # v307: the code of the chat is inside the app. Stop when it is missing, or when the app would still load a website.
+        for f in index.html boot.js chat.js config.js noow-cap.js chat/icon-192.png assets/leaflet.js; do [ -s www/$f ] || { echo "## ❌ Stopped: noow-chat/www/$f is missing on GitHub" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }; done
+        grep -q NOOW_BUNDLED www/boot.js && grep -q NOOW_BUNDLED www/chat.js || { echo "## ❌ Stopped: old chat files in noow-chat/www" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        node -e "const c=require('./capacitor.config.json');if(c.server&&c.server.url){console.log('noow-chat/capacitor.config.json still opens a website');process.exit(1)}"
         npm install
     - name: Push notifications and badge plugins
       script: |
@@ -1852,7 +1856,9 @@ workflows:
         fi
         # Never send an app that lost a part: without the call part phones do not ring.
         [ -f $RUNNER_TEMP/with-call ] || { echo "## ❌ Stopped: the call part is missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
-        for part in with-keychain with-contacts; do [ -f $RUNNER_TEMP/$part ] || echo "## ⚠️ Missing: $part" | tee -a $GITHUB_STEP_SUMMARY; done
+        # the account key lives only in the Keychain
+        [ -f $RUNNER_TEMP/with-keychain ] || { echo "## ❌ Stopped: the Keychain part is missing" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        for part in with-contacts; do [ -f $RUNNER_TEMP/$part ] || echo "## ⚠️ Missing: $part" | tee -a $GITHUB_STEP_SUMMARY; done
         # 1. Build without a signature (Xcode refuses an ad-hoc signature together with push).
         archive() {
           ( cd ios/App
@@ -1912,6 +1918,8 @@ workflows:
         fi
         echo "## ✅ Built with push notifications" >> $GITHUB_STEP_SUMMARY
         IPAAPP=$(find $RUNNER_TEMP/ipa/Payload -maxdepth 1 -name '*.app' -print -quit)
+        cmp www/chat.js "$IPAAPP/public/chat.js" && cmp www/index.html "$IPAAPP/public/index.html" && ! grep -q '"url"' "$IPAAPP/capacitor.config.json" || { echo "## ❌ Stopped: the chat code is not inside the app" | tee -a $GITHUB_STEP_SUMMARY; exit 1; }
+        echo "## ✅ Chat code inside the app, no website" >> $GITHUB_STEP_SUMMARY
         if [ -f $RUNNER_TEMP/with-call ] && grep -q NoowCallPlugin "$IPAAPP/capacitor.config.json"; then ls "$IPAAPP/Frameworks" | grep -q WebRTC && echo "## ✅ Voice calls inside" >> $GITHUB_STEP_SUMMARY || { echo "## ❌ Stopped: WebRTC is not inside the app"; exit 1; }; echo "## ✅ Call screen inside, sounds: $(ls "$IPAAPP" | grep -c '^noow-.*wav')" >> $GITHUB_STEP_SUMMARY; fi
         # 4. Upload.
         if ! xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out $AUTH 2>&1 | tee $RUNNER_TEMP/upload.log; then
