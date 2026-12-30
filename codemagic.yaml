@@ -132,6 +132,11 @@ workflows:
         $B -c "Add :UIBackgroundModes:1 string audio" $P
         $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
         $B -c "Add :NSPhotoLibraryAddUsageDescription string NooW saves your drive videos to Photos when you choose Save Video." $P
+        # v306: "Take Photo" (deals, profile photo) crashed the app: iOS closes an app that opens the camera without this text
+        $B -c "Delete :NSCameraUsageDescription" $P || true
+        $B -c "Add :NSCameraUsageDescription string NooW uses the camera only when you choose Take Photo for a deal or your profile picture." $P
+        $B -c "Delete :NSPhotoLibraryUsageDescription" $P || true
+        $B -c "Add :NSPhotoLibraryUsageDescription string NooW uses the photo you choose for a deal or your profile picture." $P
         $B -c "Add :NSMotionUsageDescription string NooW uses the compass to turn the map in the direction you are facing." $P
         $B -c "Delete :NSMicrophoneUsageDescription" $P || true
         # v286: Chat is its own app now; the radar app does not use the microphone, so no microphone permission
