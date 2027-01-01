@@ -902,7 +902,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
             ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.55).cgColor)
             UIColor(red: 0.91, green: 0.2, blue: 0.29, alpha: 1).setFill(); p.fill()
             ctx.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
-            UIColor.white.setStroke(); p.lineWidth = 2.5; p.lineJoin = .round; p.stroke()
+            UIColor.white.setStroke(); p.lineWidth = 2.5; p.lineJoinStyle = .round; p.stroke()
         }
     }()
     private func turnCar(_ mapView: MKMapView) {
