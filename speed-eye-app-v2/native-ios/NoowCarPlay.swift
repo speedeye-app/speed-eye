@@ -254,10 +254,11 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     private func updateSpeedPanel(_ fix: CLLocation) {
         let kmh = fix.speed >= 0 ? Int((fix.speed * 3.6).rounded()) : -1
         speedLabel?.text = kmh >= 0 ? "\(kmh)" : "–"
-        let limit = NoowAudioPlugin.shared.carPlayLimit(at: fix)
-        if let l = limit {
-            limitLabel?.text = "\(l)"
-            limitLabel?.layer.borderColor = UIColor.systemRed.cgColor
+        // v310: ≈50 (legal value in a settlement) or an approximate phone value shows grey with ≈; the alarm ignores it
+        let limit = NoowAudioPlugin.shared.carPlayLimit(at: fix)   // real limit only: the red "too fast" disc
+        if let shown = NoowAudioPlugin.shared.carPlayShownLimit(at: fix) {
+            limitLabel?.text = shown.1 ? "≈\(shown.0)" : "\(shown.0)"
+            limitLabel?.layer.borderColor = shown.1 ? UIColor.systemGray.cgColor : UIColor.systemRed.cgColor
         } else {
             limitLabel?.text = "?"
             limitLabel?.layer.borderColor = UIColor.systemGray.cgColor
@@ -812,6 +813,7 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         } else { nav.upcomingManeuvers = []; maneuver = nil; maneuverIndex = -1 }
     }
 
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) { turnCar(mapView) }   // v310: arrow stays on the road while the map turns
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
         if let fix = userLocation.location { onFix(fix) }
     }
@@ -821,7 +823,9 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
               fix.horizontalAccuracy <= 65, abs(fix.timestamp.timeIntervalSinceNow) < 15 else { return }
         if let lastFix, lastFix.timestamp >= fix.timestamp { return }
         lastFix = fix
+        if fix.course >= 0 && fix.speed > 1.5 { carCourse = fix.course }   // slow / standing: keep the last direction
         applyCamera(fix, animated: true)
+        turnCar(mapView)
         updateSpeedPanel(fix)
         updateGuidance(fix)
         guard Date().timeIntervalSince(markerRefresh) >= 3 else { return }
@@ -885,7 +889,35 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
         return renderer
     }
 
+    // v310: the car is NooW's red arrow, as on the phone. Apple's default blue dot draws a GPS-accuracy halo that grew
+    // and pulsed like a wave in town centres (weak GPS between buildings) and showed only a dot when driving slowly.
+    private var carView: MKAnnotationView?
+    private var carCourse: CLLocationDirection = -1
+    private static let carArrow: UIImage = {
+        let size = CGSize(width: 34, height: 40)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 17, y: 2)); p.addLine(to: CGPoint(x: 32, y: 37))
+            p.addLine(to: CGPoint(x: 17, y: 29)); p.addLine(to: CGPoint(x: 2, y: 37)); p.close()
+            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.55).cgColor)
+            UIColor(red: 0.91, green: 0.2, blue: 0.29, alpha: 1).setFill(); p.fill()
+            ctx.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+            UIColor.white.setStroke(); p.lineWidth = 2.5; p.lineJoin = .round; p.stroke()
+        }
+    }()
+    private func turnCar(_ mapView: MKMapView) {
+        guard let v = carView else { return }
+        let rel = carCourse >= 0 ? carCourse - mapView.camera.heading : 0
+        v.transform = CGAffineTransform(rotationAngle: CGFloat(rel * .pi / 180))
+    }
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        if annotation is MKUserLocation {
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: "noow-car") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "noow-car")
+            v.annotation = annotation; v.image = Self.carArrow; v.canShowCallout = false
+            v.centerOffset = .zero; v.displayPriority = .required; v.zPriority = .max
+            carView = v; turnCar(mapView)
+            return v
+        }
         guard annotation is MKPointAnnotation else { return nil }
         let view = mapView.dequeueReusableAnnotationView(withIdentifier:"road-alert") as? MKMarkerAnnotationView
             ?? MKMarkerAnnotationView(annotation:annotation,reuseIdentifier:"road-alert")

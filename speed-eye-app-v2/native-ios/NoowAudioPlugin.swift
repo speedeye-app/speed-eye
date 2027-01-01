@@ -10,7 +10,8 @@ import Capacitor
 // v208: also a native "watcher". While the screen is off or NooW is in the background, iOS can pause the web page,
 // so the phone itself checks the cameras / reports / speed limits that the page sent, and speaks the alerts.
 struct NoowPoint { let id: String; let lat: Double; let lon: Double; let fixed: Bool; let limit: Int; let say: String; let title: String; let expires: Double?; let heading: Double?; let local: Bool; let kind: String }
-struct NoowWay { let limit: Int; let pts: [CLLocationCoordinate2D]; let one: Bool; let rev: Bool }
+struct NoowWay { var limit: Int; let pts: [CLLocationCoordinate2D]; let one: Bool; let rev: Bool
+    var hw: String = ""; var tagged = false; var legal = false }   // v310: legal = Kosovo settlement value (≈50), never for alarms
 
 // v259: the native trip controller is independent of the WebView and its timers.
 // Car connection means a known audio route, not every Bluetooth accessory.
@@ -93,7 +94,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         CAPPluginMethod(name: "setAlertData", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "markAlerted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "lockTest", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setCallRoute", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setCallRoute", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "alertLog", returnType: CAPPluginReturnPromise)
     ]
     // Shared instance is registered by NoowAudioViewController, never also by packageClassList.
     static let shared = NoowAudioPlugin()
@@ -315,6 +317,13 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         }
         return nil
     }
+    // v310: what the car screen shows. (limit, approximate). The alarm keeps using carPlayLimit (never ≈ values).
+    func carPlayShownLimit(at loc: CLLocation) -> (Int, Bool)? {
+        if let l = carPlayLimit(at: loc) { return (l, false) }
+        if Date().timeIntervalSince(webShownAt) < 5, webShown > 0 { return (webShown, webShownApprox) }
+        if Date().timeIntervalSince(waysAt) < 1800, let l = limitHereInfo(loc, legal: true), l.1 { return (l.0, true) }
+        return nil
+    }
     func ensureNativeRoads(_ loc: CLLocation) {
         let lat = loc.coordinate.latitude, lon = loc.coordinate.longitude
         guard lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return }
@@ -388,11 +397,40 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 }
             }
             if found.isEmpty { return nil }
+            if r.name == "kosovo" { applyKosovoUrban(&found) }
             let box = (s: Double(cy - 1) * man.cell, w: Double(cx - 1) * man.cell,
                        n: Double(cy + 2) * man.cell, e: Double(cx + 2) * man.cell)
             return (ways: found, box: box)
         }
         return nil
+    }
+    // v310: Ligji 08/L-186 neni 52: in a settlement 50 km/h unless a sign says otherwise. A street without any limit
+    // in the map data gets 50 as a legal value (shown ≈50, never used for the over-speed alarm): residential streets,
+    // and other roads where many residential streets are close. Motorways, links, service roads are left unknown.
+    private func applyKosovoUrban(_ ways: inout [NoowWay]) {
+        let G = 0.002
+        var cells: [String: Set<Int>] = [:]
+        for (i, w) in ways.enumerated() where w.hw == "residential" {
+            var j = 0
+            while j < w.pts.count {
+                let p = w.pts[j]
+                cells["\(Int(floor(p.latitude / G)))_\(Int(floor(p.longitude / G)))", default: []].insert(i)
+                j += 3
+            }
+        }
+        func town(_ p: CLLocationCoordinate2D) -> Bool {
+            let y = Int(floor(p.latitude / G)), x = Int(floor(p.longitude / G))
+            var ids = Set<Int>()
+            for a in -1...1 { for b in -1...1 { if let c = cells["\(y + a)_\(x + b)"] { ids.formUnion(c) } } }
+            return ids.count >= 4
+        }
+        let others: Set<String> = ["unclassified", "tertiary", "secondary", "primary", "road"]
+        for i in ways.indices where ways[i].limit == 0 && !ways[i].tagged {
+            let w = ways[i]
+            var ok = w.hw == "residential"
+            if !ok && others.contains(w.hw) { ok = town(w.pts[0]) && town(w.pts[w.pts.count / 2]) && town(w.pts[w.pts.count - 1]) }
+            if ok { ways[i].limit = 50; ways[i].legal = true }
+        }
     }
     private func roadSpeed(_ v: Any?) -> Int? {
         guard let s = v as? String, let n = Int(s.trimmingCharacters(in: .whitespaces)), n > 0, n <= 200 else { return nil }
@@ -424,7 +462,9 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let fwd = roadSpeed(tags["maxspeed:forward"]), bwd = roadSpeed(tags["maxspeed:backward"])
         if fwd != nil || bwd != nil { limit = (fwd != nil && fwd == bwd) ? (fwd ?? 0) : 0 }
         if tags["maxspeed:conditional"] != nil { limit = 0 }
-        return NoowWay(limit: limit, pts: pts, one: one, rev: ow == "-1")
+        var w = NoowWay(limit: limit, pts: pts, one: one, rev: ow == "-1")
+        w.hw = hw; w.tagged = tags.keys.contains { $0.hasPrefix("maxspeed") }
+        return w
     }
     func carPlayPoints(near loc: CLLocation) -> [NoowPoint] {
         let now = Date().timeIntervalSince1970 * 1000
@@ -518,6 +558,25 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var waysAt = Date.distantPast
     private var alerted: [String: Int] = [:]
     private var watchOn = false
+    private var passMin: [String: Double] = [:]   // v310: closest distance per report
+    // v310: the last 40 warnings spoken by the iPhone code, kept only on this phone (Settings → Recent warnings)
+    private let alertLogKey = "noow.alertLog.v310"
+    private func logAlert(_ p: NoowPoint, d: Double, loc: CLLocation) {
+        let src = p.fixed ? "Fixed camera" : p.id.hasPrefix("ns-") ? (p.kind == "hazard" ? "GPS Sense (queue)" : "GPS Sense (drivers braking)") : p.kind == "suspect" ? (p.local ? "TomTom traffic" : "Possible hazard") : p.local ? (p.id.hasPrefix("ns-") ? "GPS Sense (drivers braking)" : "TomTom") : p.id.hasPrefix("hs-") ? "Frequent police spot" : "Driver report"
+        let b = bearing(loc.coordinate, CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))
+        var e: [String: Any] = ["t": Date().timeIntervalSince1970 * 1000, "x": p.say.isEmpty ? p.title : p.say, "src": src, "k": p.kind,
+                                "id": String(p.id.prefix(8)), "m": Int(d.rounded()), "br": Int(b.rounded())]
+        if loc.speed >= 0 { e["v"] = Int((loc.speed * 3.6).rounded()) }
+        if loc.course >= 0 { e["hd"] = Int(loc.course.rounded()) }
+        if let h = p.heading, h >= 0, h < 360 { e["rh"] = Int(h.rounded()) }
+        var list = (UserDefaults.standard.array(forKey: alertLogKey) as? [[String: Any]]) ?? []
+        list.insert(e, at: 0)
+        if list.count > 40 { list.removeLast(list.count - 40) }
+        UserDefaults.standard.set(list, forKey: alertLogKey)
+    }
+    @objc public func alertLog(_ call: CAPPluginCall) {
+        call.resolve(["log": (UserDefaults.standard.array(forKey: alertLogKey) as? [[String: Any]]) ?? []])
+    }
     private var watchRequested = false
     private var autoStopTrip = true
     private var autoCarTrip = true
@@ -582,6 +641,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
     private var speedMargin: Double = 25
     private var webLimit = 0
     private var webLimitAt = Date.distantPast
+    private var webShown = 0, webShownApprox = false, webShownAt = Date.distantPast   // v310: the sign on the phone, ≈ included
     // v264: own road + speed-limit data (same GitHub copy as the web app) for CarPlay and the locked phone
     private var nativeRoadsBox: (s: Double, w: Double, n: Double, e: Double)? = nil
     private var nativeRoadsBusy = false
@@ -1015,7 +1075,11 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 for case let q as [Any] in arr where q.count >= 2 {
                     if let la = num(q[0]), let lo = num(q[1]), la.isFinite, lo.isFinite, abs(la)<=90, abs(lo)<=180 { c.append(CLLocationCoordinate2D(latitude: la, longitude: lo)) }
                 }
-                if c.count >= 2 { ws.append(NoowWay(limit: Int(lim), pts: c, one: (o["one"] as? Bool) ?? false, rev: (o["rev"] as? Bool) ?? false)) }
+                if c.count >= 2 {
+                    var w = NoowWay(limit: Int(lim), pts: c, one: (o["one"] as? Bool) ?? false, rev: (o["rev"] as? Bool) ?? false)
+                    if lim == 0, let g = num(o["g"]), g >= 5, g <= 130 { w.limit = Int(g); w.legal = true }   // v310
+                    ws.append(w)
+                }
             }
         }
         DispatchQueue.main.async {
@@ -1130,6 +1194,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         points.removeAll()
         ways.removeAll()
         alerted.removeAll()
+        passMin.removeAll()
         lastAudioAttempt.removeAll()
         overSince = nil; belowSince = nil
     }
@@ -1176,7 +1241,8 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                         let expires = self.num(row["expires"]), expires > now else { continue }
                     let k = row["kind"] as? String ?? "radar"
                     let titles = ["radar":"Police", "suspect":"Possible hazard", "police":"Possible police check", "crash":"Crash", "closure":"Road closed", "hazard":"Road hazard"]
-                    guard let title = titles[k] else { continue }
+                    guard var title = titles[k] else { continue }
+                    if id.hasPrefix("ns-") && k == "hazard" { title = "Slow traffic" }   // v311: queue warning from NooW drivers
                     fresh.append(NoowPoint(id: id, lat: la, lon: lo, fixed: false, limit: 0, say: "Caution, " + title.lowercased() + " ahead",
                         title: title, expires: expires, heading: self.num(row["heading"]), local: false, kind: k))
                 }
@@ -1353,11 +1419,13 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let d = abs((a - b).truncatingRemainder(dividingBy: 360))
         return d > 180 ? 360 - d : d
     }
-    private func limitHere(_ loc: CLLocation) -> Int? {
+    private func limitHere(_ loc: CLLocation) -> Int? { limitHereInfo(loc, legal: false)?.0 }
+    private func limitHereInfo(_ loc: CLLocation, legal useLegal: Bool) -> (Int, Bool)? {
         let k = cos(loc.coordinate.latitude * .pi / 180) * 111195.0, K = 111195.0
         guard loc.horizontalAccuracy <= 25, loc.course >= 0, loc.speed >= 1.5 else { return nil }
         var best: (Double, Int)? = nil
         var candidates: [(Double, Int)] = []
+        var legalHit = Set<Int>()
         for w in ways {
             for j in 1..<w.pts.count {
                 let a = w.pts[j - 1], b = w.pts[j]
@@ -1371,13 +1439,30 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
                 let course = (atan2(dx,dy)*180 / .pi + 360).truncatingRemainder(dividingBy: 360)
                 let direct = angle(loc.course, course)
                 if w.one ? (w.rev ? direct < 120 : direct > 60) : min(direct, 180-direct) > 55 { continue }
-                candidates.append((d,w.limit))
-                if best == nil || d < best!.0 { best = (d,w.limit) }
+                let v = w.legal && !useLegal ? 0 : w.limit
+                candidates.append((d,v)); if w.legal && v > 0 { legalHit.insert(v) }
+                if best == nil || d < best!.0 { best = (d,v) }
             }
         }
         guard let chosen = best else { return nil }
         if candidates.contains(where: { $0.1 != chosen.1 && $0.0 <= chosen.0 + max(6,loc.horizontalAccuracy*0.55) }) { return nil }
-        return chosen.1 > 0 ? chosen.1 : nil
+        guard chosen.1 > 0 else { return nil }
+        // the chosen value is "legal" when it came only from a legal street (a real sign of the same value wins)
+        let legalOnly = useLegal && legalHit.contains(chosen.1) && !ways.contains { !$0.legal && $0.limit == chosen.1 && nearWay($0, loc) }
+        return (chosen.1, legalOnly)
+    }
+    private func nearWay(_ w: NoowWay, _ loc: CLLocation) -> Bool {
+        let k = cos(loc.coordinate.latitude * .pi / 180) * 111195.0, K = 111195.0
+        for j in 1..<w.pts.count {
+            let a = w.pts[j - 1], b = w.pts[j]
+            let ax = (a.longitude - loc.coordinate.longitude) * k, ay = (a.latitude - loc.coordinate.latitude) * K
+            let bx = (b.longitude - loc.coordinate.longitude) * k, by = (b.latitude - loc.coordinate.latitude) * K
+            let dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy
+            if len <= 0 { continue }
+            let t = max(0, min(1, -(ax * dx + ay * dy) / len)), x = ax + t * dx, y = ay + t * dy
+            if (x * x + y * y).squareRoot() <= 25 { return true }
+        }
+        return false
     }
     // Shared foreground/background speeding episode. Missing data cannot re-arm it.
     private func observeSpeed(kmh: Double, limit: Double, enabled: Bool, mode: String, mayPlay: Bool = true) {
@@ -1418,6 +1503,9 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let shownLimit = self.num(call.options["limit"]) ?? 0
             self.webLimit = shownLimit.isFinite && shownLimit > 0 && shownLimit <= 200 ? Int(shownLimit) : 0
             self.webLimitAt = Date()
+            let sign = self.num(call.options["shown"]) ?? 0
+            self.webShown = sign.isFinite && sign > 0 && sign <= 200 ? Int(sign) : 0
+            self.webShownApprox = call.getBool("approx") == true; self.webShownAt = Date()
             if !on && self.speedPlaying { self.finish(success:false,reason:"speed_disabled") }
             // v296: when the phone page has no limit, use the same road copy / TomTom answer as CarPlay,
             // so the phone shows the same sign as the car screen and the alarm uses it too.
@@ -1487,8 +1575,11 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let candidates = hasNearbyWebFixed ? points : points + nearbyBundledCameras(loc)
         for p in candidates {
             let d = loc.distance(from: CLLocation(latitude: p.lat, longitude: p.lon))
-            if d > alertMeters + 1500 { alerted.removeValue(forKey: p.id); continue }
+            if d > alertMeters + 1500 { alerted.removeValue(forKey: p.id); passMin.removeValue(forKey: p.id); continue }
             if d > alertMeters || blockedIds.contains(p.id) { continue }
+            // v310: passed = moving away from it (also without a GPS course, e.g. phone in a pocket): no warning
+            let was = passMin[p.id]
+            if was == nil || d < was! { passMin[p.id] = d } else if d > was! + 40 + was! * 0.15 { continue }
             if moving, let heading = p.heading, heading >= 0, heading < 360, angle(loc.course, heading) >= (p.local ? 60 : 135) { continue }
             if moving && d > 40 && angle(loc.course, bearing(here, CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))) > (p.fixed ? 65 : 85) { continue }
             let bounded = cappedRoad(p)
@@ -1504,6 +1595,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
             let m = Int(d.rounded())
             let dist = m >= 1000 ? String(format: "%.1f km", d / 1000) : "\(m) m"
             let limitText = p.fixed && p.limit > 0 ? ", limit \(p.limit)" : ""
+            logAlert(p, d: d, loc: loc)
             say((p.say.isEmpty ? (p.fixed ? "Camera ahead" : "Caution, police ahead") : p.say) + limitText,
                 fixed: p.fixed, count: bounded ? 1 : (d <= 300 ? 3 : 1), title: "NooW · " + p.title, body: dist + " away" + (p.fixed && p.limit > 0 ? " · limit \(p.limit)" : ""), key: p.id, capped: bounded, completed: { [weak self] ok in
                     if ok, let self=self { self.alerted[p.id] = max(self.alerted[p.id] ?? 0,stage) }
