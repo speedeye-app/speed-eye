@@ -682,6 +682,28 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         } else if !eligible && recoveryArmed {
             recoveryArmed = false; m.stopMonitoringSignificantLocationChanges()
         }
+        if !eligible { disarmWakeRegion() }
+    }
+    // v310: after a swipe-up (force quit) iOS does not reliably relaunch an app for significant location changes.
+    // Region monitoring is the location service that iOS uses to relaunch such an app. While the car is parked
+    // (trip standby) a 150 m exit region is kept around it; leaving it relaunches NooW in the background, which
+    // restores the user-enabled automatic trip (Always permission only). No location is stored by NooW itself.
+    private let wakeRegionId = "noow.wake.v310"
+    private var wakeCenter: CLLocation?
+    private func armWakeRegion(_ loc: CLLocation) {
+        guard let m = lm, watchRequested, autoStopTrip, m.authorizationStatus == .authorizedAlways,
+              CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self),
+              loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65 else { return }
+        if let c = wakeCenter, c.distance(from: loc) < (trip.active ? 400 : 120) { return }   // driving: every 400 m, parked: 120 m
+        let r = CLCircularRegion(center: loc.coordinate, radius: 150, identifier: wakeRegionId)
+        r.notifyOnExit = true; r.notifyOnEntry = false
+        m.startMonitoring(for: r)
+        wakeCenter = loc
+    }
+    private func disarmWakeRegion() {
+        guard let m = lm else { return }
+        for r in m.monitoredRegions where r.identifier == wakeRegionId { m.stopMonitoring(for: r) }
+        wakeCenter = nil
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -1093,6 +1115,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         let wasWatching = watchOn
         lm?.stopUpdatingLocation()
         lm?.stopMonitoringSignificantLocationChanges()
+        disarmWakeRegion()
         recoveryArmed = false; recoveryRestored = false
         UserDefaults.standard.removeObject(forKey: recoveryKey)
         watchOn = false
@@ -1444,6 +1467,7 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         updateTripCar(at: nowDate)
         if loc.speed.isFinite && loc.speed >= 0 { trip.sample(kmh:loc.speed*3.6,at:loc.timestamp) }
         updateTrip(nowDate)
+        armWakeRegion(loc)   // v310: geofence around the car (re-centred as it moves), so a swipe-up never ends the automatic start
         guard tripCanAlert else { return }
         // the page does the alerts while it is on the screen
         if phoneForeground { return }
@@ -1504,6 +1528,15 @@ public class NoowAudioPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioPlayerDelegate
         if watchRequested && watchOn { manager.startUpdatingLocation(); updateRecoveryMonitoring() }
     }
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    public func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
+        guard region.identifier == wakeRegionId else { return }
+        wakeCenter = nil
+        if !watchOn { restoreAutomation() }
+        if watchRequested && watchOn { manager.startUpdatingLocation(); updateTrip() }
+    }
+    public func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: Error) {
+        if region?.identifier == wakeRegionId { wakeCenter = nil }
+    }
 }
 
 // Kept in the mandatory app target, even if the optional Live Activity build falls back.
