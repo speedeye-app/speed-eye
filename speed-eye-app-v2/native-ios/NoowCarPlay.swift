@@ -894,15 +894,14 @@ class NoowCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     private var carView: MKAnnotationView?
     private var carCourse: CLLocationDirection = -1
     private static let carArrow: UIImage = {
-        let size = CGSize(width: 34, height: 40)
+        // v332: smaller arrow (was 34x40) with a black edge instead of white, as the user asked
+        let size = CGSize(width: 20, height: 24)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let p = UIBezierPath()
-            p.move(to: CGPoint(x: 17, y: 2)); p.addLine(to: CGPoint(x: 32, y: 37))
-            p.addLine(to: CGPoint(x: 17, y: 29)); p.addLine(to: CGPoint(x: 2, y: 37)); p.close()
-            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.55).cgColor)
+            p.move(to: CGPoint(x: 10, y: 1.5)); p.addLine(to: CGPoint(x: 18.5, y: 22))
+            p.addLine(to: CGPoint(x: 10, y: 17.5)); p.addLine(to: CGPoint(x: 1.5, y: 22)); p.close()
             UIColor(red: 0.91, green: 0.2, blue: 0.29, alpha: 1).setFill(); p.fill()
-            ctx.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
-            UIColor.white.setStroke(); p.lineWidth = 2.5; p.lineJoinStyle = .round; p.stroke()
+            UIColor.black.setStroke(); p.lineWidth = 1.6; p.lineJoinStyle = .round; p.stroke()
         }
     }()
     private func turnCar(_ mapView: MKMapView) {
