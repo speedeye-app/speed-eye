@@ -7,7 +7,8 @@
     "cleartext": false,
     "allowNavigation": [
       "astounding-malabi-c4be78.netlify.app"
-    ]
+    ],
+    "errorPath": "offline.html"
   },
   "android": {
     "useLegacyBridge": true,
